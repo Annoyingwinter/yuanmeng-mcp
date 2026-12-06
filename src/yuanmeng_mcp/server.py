@@ -1,0 +1,441 @@
+"""M1 MCP stdio server and application service for yuanmeng-mcp."""
+
+from __future__ import annotations
+
+import argparse
+from pathlib import Path
+from typing import Any
+
+try:
+    from mcp.server.mcpserver import MCPServer
+except ImportError:  # pragma: no cover - fallback for mcp<2
+    from mcp.server.fastmcp import FastMCP as MCPServer  # type: ignore[import-not-found,no-redef]
+
+from yuanmeng_mcp.catalog.loader import CatalogRepository
+from yuanmeng_mcp.logging_config import configure_stderr_logging
+from yuanmeng_mcp.models.project import DiagnosticItem, RobotSpecInput
+from yuanmeng_mcp.solvers.circuit import CircuitComposeInput, compose_circuit
+from yuanmeng_mcp.solvers.kinematics import (
+    KinematicsInput,
+    KinematicsPowerResult,
+    solve_kinematics_and_power,
+)
+from yuanmeng_mcp.store import ProjectStore
+from yuanmeng_mcp.workflow import load_workflow_guide
+
+
+def _dump_diags(items: list[DiagnosticItem]) -> list[dict[str, Any]]:
+    return [item.model_dump(mode="json") for item in items]
+
+
+def _invalid_project_id_diag(exc: ValueError) -> dict[str, Any]:
+    return DiagnosticItem(
+        code="INVALID_PROJECT_ID",
+        severity="error",
+        field="project_id",
+        message=str(exc),
+        suggestion=(
+            "Use 1-64 ASCII alphanumeric, '_' or '-' characters, "
+            "starting with alphanumeric."
+        ),
+    ).model_dump(mode="json")
+
+
+class YuanmengService:
+    """Pure, testable M1 application service orchestrating catalog, store, and solvers."""
+
+    def __init__(self, workspace_dir: Path) -> None:
+        self.workspace_dir = Path(workspace_dir)
+        self.store = ProjectStore(self.workspace_dir / "projects")
+        self.catalog = CatalogRepository.load_default()
+
+    def catalog_query(
+        self,
+        category: str,
+        keyword: str | None = None,
+    ) -> dict[str, Any]:
+        """Query bundled hardware catalog entries by category and optional keyword."""
+        try:
+            items = self.catalog.query(category, keyword)  # type: ignore[arg-type]
+        except ValueError as exc:
+            err = DiagnosticItem(
+                code="INVALID_CATALOG_CATEGORY",
+                severity="error",
+                field="category",
+                message=str(exc),
+                suggestion=(
+                    "Valid categories are: 'template', 'actuator', "
+                    "'battery', 'component', 'block'."
+                ),
+            )
+            return {
+                "category": category,
+                "count": 0,
+                "items": [],
+                "errors": [err.model_dump(mode="json")],
+            }
+        return {
+            "category": category,
+            "count": len(items),
+            "items": items,
+        }
+
+    def kinematics_and_power_solve(
+        self,
+        project_id: str,
+        name: str,
+        target_length_mm: float,
+        target_width_mm: float,
+        actuator_id: str,
+        battery_id: str,
+        hip_spacing_x_mm: float,
+        hip_spacing_y_mm: float,
+        thigh_length_mm: float,
+        shin_length_mm: float,
+        budget_cny: float | None = None,
+        optional_features: list[str] | None = None,
+        joint_limits_deg: dict[str, tuple[float, float]] | None = None,
+        poses_deg: dict[str, dict[str, float]] | None = None,
+    ) -> dict[str, Any]:
+        """Persist spec, solve 8-DOF kinematics and 5-rule power budget, and save stage."""
+        try:
+            valid_id = self.store.validate_project_id(project_id)
+        except ValueError as exc:
+            return {
+                "project_id": project_id,
+                "status": "failed",
+                "revision": 0,
+                "staled_downstream": [],
+                "body_envelope": None,
+                "estimated_mass_g": None,
+                "max_lever_arm_mm": None,
+                "required_torque_kg_cm": None,
+                "actuator_torque_kg_cm": None,
+                "power_budget": None,
+                "errors": [_invalid_project_id_diag(exc)],
+                "warnings": [],
+            }
+
+        state = self.store.load_or_create(valid_id)
+        spec = RobotSpecInput(
+            name=name,
+            target_length_mm=target_length_mm,
+            target_width_mm=target_width_mm,
+            budget_cny=budget_cny,
+            optional_features=list(optional_features or []),
+        )
+        spec_digest = self.store.compute_digest(spec)
+        staled_from_spec = self.store.save_stage(
+            state, "spec", spec, spec_digest, [], []
+        )
+
+        kin_input = KinematicsInput(
+            spec=spec,
+            actuator_id=actuator_id,
+            battery_id=battery_id,
+            hip_spacing_x_mm=hip_spacing_x_mm,
+            hip_spacing_y_mm=hip_spacing_y_mm,
+            thigh_length_mm=thigh_length_mm,
+            shin_length_mm=shin_length_mm,
+            joint_limits_deg=joint_limits_deg,
+            poses_deg=poses_deg,
+        )
+        kin_digest = self.store.compute_digest(kin_input)
+
+        try:
+            result = solve_kinematics_and_power(kin_input, self.catalog)
+        except KeyError as exc:
+            msg = exc.args[0] if exc.args else str(exc)
+            err = DiagnosticItem(
+                code="UNKNOWN_CATALOG_ITEM",
+                severity="error",
+                field="battery_id" if "battery_id" in msg else "actuator_id",
+                message=msg,
+                suggestion="Run catalog_query(category='actuator') and catalog_query(category='battery') first.",
+            )
+            staled_from_kin = self.store.save_stage(
+                state, "kinematics_power", None, kin_digest, [err], []
+            )
+            staled = [
+                s
+                for s in dict.fromkeys([*staled_from_spec, *staled_from_kin])
+                if s != "kinematics_power"
+            ]
+            env = state.stages["kinematics_power"]
+            return {
+                "project_id": valid_id,
+                "status": env.status,
+                "revision": env.revision,
+                "staled_downstream": staled,
+                "body_envelope": None,
+                "estimated_mass_g": None,
+                "max_lever_arm_mm": None,
+                "required_torque_kg_cm": None,
+                "actuator_torque_kg_cm": None,
+                "power_budget": None,
+                "errors": [err.model_dump(mode="json")],
+                "warnings": [],
+            }
+
+        staled_from_kin = self.store.save_stage(
+            state,
+            "kinematics_power",
+            result,
+            kin_digest,
+            result.errors,
+            result.warnings,
+        )
+        staled = [
+            s
+            for s in dict.fromkeys([*staled_from_spec, *staled_from_kin])
+            if s != "kinematics_power"
+        ]
+        env = state.stages["kinematics_power"]
+
+        return {
+            "project_id": valid_id,
+            "status": env.status,
+            "revision": env.revision,
+            "staled_downstream": staled,
+            "body_envelope": result.body_envelope.model_dump(mode="json"),
+            "estimated_mass_g": result.estimated_mass_g,
+            "max_lever_arm_mm": result.max_lever_arm_mm,
+            "required_torque_kg_cm": result.required_torque_kg_cm,
+            "actuator_torque_kg_cm": result.actuator_torque_kg_cm,
+            "power_budget": result.power_budget.model_dump(mode="json"),
+            "errors": _dump_diags(result.errors),
+            "warnings": _dump_diags(result.warnings),
+        }
+
+    def circuit_compose(
+        self,
+        project_id: str,
+        block_ids: list[str],
+        block_params: dict[str, dict[str, Any]] | None = None,
+        signal_overrides: dict[str, str] | None = None,
+    ) -> dict[str, Any]:
+        """Compose declarative subcircuit blocks, run ERC, export UTF-8 artifacts, and save stage."""
+        try:
+            valid_id = self.store.validate_project_id(project_id)
+        except ValueError as exc:
+            return {
+                "project_id": project_id,
+                "status": "failed",
+                "revision": 0,
+                "staled_downstream": [],
+                "bom_count": 0,
+                "passive_count": 0,
+                "net_count": 0,
+                "verification_banner": "",
+                "artifact_paths": {},
+                "errors": [_invalid_project_id_diag(exc)],
+                "warnings": [],
+            }
+
+        state = self.store.load_or_create(valid_id)
+        kin_env = state.stages["kinematics_power"]
+        kinematics: KinematicsPowerResult | None = None
+        if kin_env.status == "valid" and kin_env.data is not None:
+            kinematics = KinematicsPowerResult.model_validate(kin_env.data)
+
+        inp = CircuitComposeInput(
+            block_ids=list(block_ids),
+            block_params=dict(block_params or {}),
+            signal_overrides=dict(signal_overrides or {}),
+        )
+        artifact_dir = self.store.project_dir(valid_id) / "artifacts" / "circuit"
+        result = compose_circuit(inp, kinematics, self.catalog, artifact_dir)
+
+        circuit_digest = self.store.compute_digest(
+            {"input": inp, "kinematics_digest": kin_env.input_digest}
+        )
+        staled = self.store.save_stage(
+            state,
+            "circuit",
+            result,
+            circuit_digest,
+            result.errors,
+            result.warnings,
+        )
+        env = state.stages["circuit"]
+
+        return {
+            "project_id": valid_id,
+            "status": env.status,
+            "revision": env.revision,
+            "staled_downstream": staled,
+            "bom_count": result.bom_count,
+            "passive_count": result.passive_count,
+            "net_count": result.net_count,
+            "verification_banner": result.verification_banner,
+            "artifact_paths": result.artifact_paths,
+            "errors": _dump_diags(result.errors),
+            "warnings": _dump_diags(result.warnings),
+        }
+
+    def project_status(self, project_id: str) -> dict[str, Any]:
+        """Return a compact stage status, staleness, and open-error snapshot for a project."""
+        try:
+            valid_id = self.store.validate_project_id(project_id)
+        except ValueError as exc:
+            return {
+                "project_id": project_id,
+                "stages": {},
+                "stale_stages": [],
+                "open_errors": [_invalid_project_id_diag(exc)],
+            }
+
+        state = self.store.load_or_create(valid_id)
+        stages_summary = {
+            stage: {
+                "status": env.status,
+                "revision": env.revision,
+                "error_count": len(env.errors),
+                "warning_count": len(env.warnings),
+            }
+            for stage, env in state.stages.items()
+        }
+        stale_stages = [
+            stage for stage, env in state.stages.items() if env.status == "stale"
+        ]
+        open_errors = [
+            {"stage": stage, **err.model_dump(mode="json")}
+            for stage, env in state.stages.items()
+            for err in env.errors
+        ]
+        return {
+            "project_id": state.project_id,
+            "stages": stages_summary,
+            "stale_stages": stale_stages,
+            "open_errors": open_errors,
+        }
+
+
+def create_mcp_server(workspace_dir: Path | None = None) -> MCPServer:
+    """Build the M1 MCP server with single-source instructions, 4 tools, and design_robot prompt."""
+    short_instructions, full_guide = load_workflow_guide()
+    mcp = MCPServer(name="yuanmeng-mcp", instructions=short_instructions)
+    service = YuanmengService(workspace_dir or Path.cwd())
+
+    @mcp.tool(
+        name="catalog_query",
+        description=(
+            "Query datasheet-verified hardware catalog entries "
+            "(categories: template, actuator, battery, component, block)."
+        ),
+    )
+    def catalog_query(
+        category: str,
+        keyword: str | None = None,
+    ) -> dict[str, Any]:
+        return service.catalog_query(category=category, keyword=keyword)
+
+    @mcp.tool(
+        name="kinematics_and_power_solve",
+        description=(
+            "Validate 8-DOF quadruped kinematics, derive body/PCB cavity envelope, "
+            "check swept torque margin, and validate the 5-rule power tree."
+        ),
+    )
+    def kinematics_and_power_solve(
+        project_id: str,
+        name: str,
+        target_length_mm: float,
+        target_width_mm: float,
+        actuator_id: str,
+        battery_id: str,
+        hip_spacing_x_mm: float,
+        hip_spacing_y_mm: float,
+        thigh_length_mm: float,
+        shin_length_mm: float,
+        budget_cny: float | None = None,
+        optional_features: list[str] | None = None,
+        joint_limits_deg: dict[str, tuple[float, float]] | None = None,
+        poses_deg: dict[str, dict[str, float]] | None = None,
+    ) -> dict[str, Any]:
+        return service.kinematics_and_power_solve(
+            project_id=project_id,
+            name=name,
+            target_length_mm=target_length_mm,
+            target_width_mm=target_width_mm,
+            actuator_id=actuator_id,
+            battery_id=battery_id,
+            hip_spacing_x_mm=hip_spacing_x_mm,
+            hip_spacing_y_mm=hip_spacing_y_mm,
+            thigh_length_mm=thigh_length_mm,
+            shin_length_mm=shin_length_mm,
+            budget_cny=budget_cny,
+            optional_features=optional_features,
+            joint_limits_deg=joint_limits_deg,
+            poses_deg=poses_deg,
+        )
+
+    @mcp.tool(
+        name="circuit_compose",
+        description=(
+            "Compose declarative subcircuit blocks into an expanded netlist, run ERC, "
+            "and export UTF-8 BOM, netlist, pinmap, and schematic graph artifacts."
+        ),
+    )
+    def circuit_compose(
+        project_id: str,
+        block_ids: list[str],
+        block_params: dict[str, dict[str, Any]] | None = None,
+        signal_overrides: dict[str, str] | None = None,
+    ) -> dict[str, Any]:
+        return service.circuit_compose(
+            project_id=project_id,
+            block_ids=block_ids,
+            block_params=block_params,
+            signal_overrides=signal_overrides,
+        )
+
+    @mcp.tool(
+        name="project_status",
+        description=(
+            "Inspect stage statuses, revision counts, stale downstream stages, "
+            "and open diagnostics for a project."
+        ),
+    )
+    def project_status(project_id: str) -> dict[str, Any]:
+        return service.project_status(project_id=project_id)
+
+    @mcp.prompt(
+        name="design_robot",
+        description="圆梦 4 足 8-DOF 桌面机器狗机电协同设计完整工作流指南。",
+    )
+    def design_robot(user_idea: str = "") -> str:
+        idea = user_idea.strip()
+        if idea:
+            return f"{full_guide}\n\n---\n\n## 用户初始需求\n{idea}"
+        return full_guide
+
+    return mcp
+
+
+def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        prog="yuanmeng-mcp",
+        description="Run the yuanmeng-mcp stdio MCP server.",
+    )
+    parser.add_argument(
+        "--workspace",
+        type=Path,
+        default=Path.cwd(),
+        help="Workspace directory containing the projects/ state folder (defaults to cwd).",
+    )
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> None:
+    """Entry point for the stdio MCP server (configures stderr logging first)."""
+    logger = configure_stderr_logging()
+    args = _parse_args(argv)
+    workspace_dir = args.workspace.resolve()
+    logger.info("Starting yuanmeng-mcp stdio server (workspace=%s)", workspace_dir)
+    server = create_mcp_server(workspace_dir=workspace_dir)
+    server.run(transport="stdio")
+
+
+if __name__ == "__main__":
+    main()
