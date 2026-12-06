@@ -66,6 +66,18 @@ _PASSIVE_SYMBOL_KINDS: frozenset[str] = frozenset({"resistor", "capacitor", "ind
 
 _PREFIX_ORDER: tuple[str, ...] = ("LED", "SW", "FB", "TP", "Q", "D", "F", "L", "J", "R", "C", "U")
 
+_ALLOWED_BLOCK_PARAM_VALUES: dict[str, dict[str, frozenset[str]]] = {
+    "power_input_2s_usb_iso": {
+        "battery_connector": frozenset({"XT30", "PH2.0"}),
+    },
+    "buck_servo_dual_5v": {},
+    "buck_logic_3v3": {},
+    "mcu_esp32s3_wroom_core": {},
+    "servo_pca9685_8ch_split": {
+        "header_orientation": frozenset({"vertical", "right_angle"}),
+    },
+}
+
 
 class CircuitComposeInput(BaseModel):
     """Input selection, block parameters, and GPIO overrides for circuit composition."""
@@ -143,14 +155,18 @@ def _resolve_component_id(
     block_id: str,
     base_component_id: str,
     block_params: dict[str, dict[str, Any]],
+    default_battery_connector: str | None = None,
 ) -> str:
     params = block_params.get(block_id, {})
     if block_id == "servo_pca9685_8ch_split" and base_component_id == "conn_pinheader_1x03_vert":
         if params.get("header_orientation") == "right_angle":
             return "conn_pinheader_1x03_ra"
-    if block_id == "power_input_2s_usb_iso" and base_component_id == "conn_xt30pw_m":
-        if params.get("battery_connector") == "PH2.0":
+    if block_id == "power_input_2s_usb_iso" and base_component_id in {"conn_xt30pw_m", "conn_ph20_2p"}:
+        connector = params.get("battery_connector", default_battery_connector)
+        if connector == "PH2.0":
             return "conn_ph20_2p"
+        if connector == "XT30":
+            return "conn_xt30pw_m"
     return base_component_id
 
 
@@ -191,7 +207,8 @@ def _validate_inputs(
                 )
             )
 
-    for bid, params in inp.block_params.items():
+    for bid in sorted(inp.block_params):
+        params = inp.block_params[bid]
         if bid not in blocks:
             errors.append(
                 DiagnosticItem(
@@ -202,26 +219,35 @@ def _validate_inputs(
                 )
             )
             continue
-        if bid == "servo_pca9685_8ch_split" and "header_orientation" in params:
-            val = params["header_orientation"]
-            if val not in {"vertical", "right_angle"}:
+        allowed_params = _ALLOWED_BLOCK_PARAM_VALUES.get(bid, {})
+        for key in sorted(params):
+            if key not in allowed_params:
                 errors.append(
                     DiagnosticItem(
                         code="INVALID_BLOCK_PARAM",
                         severity="error",
-                        field="block_params.servo_pca9685_8ch_split.header_orientation",
-                        message=f"Unsupported header_orientation {val!r}; expected 'vertical' or 'right_angle'.",
+                        field=f"block_params.{bid}.{key}",
+                        message=f"Unsupported parameter {key!r} for block {bid!r}.",
+                        suggestion=(
+                            f"Allowed parameters for {bid!r}: {sorted(allowed_params)}."
+                            if allowed_params
+                            else f"Block {bid!r} does not accept any runtime parameters."
+                        ),
                     )
                 )
-        if bid == "power_input_2s_usb_iso" and "battery_connector" in params:
-            val = params["battery_connector"]
-            if val not in {"XT30", "PH2.0"}:
+                continue
+            val = params[key]
+            allowed_values = allowed_params[key]
+            if not isinstance(val, str) or val not in allowed_values:
                 errors.append(
                     DiagnosticItem(
                         code="INVALID_BLOCK_PARAM",
                         severity="error",
-                        field="block_params.power_input_2s_usb_iso.battery_connector",
-                        message=f"Unsupported battery_connector {val!r}; expected 'XT30' or 'PH2.0'.",
+                        field=f"block_params.{bid}.{key}",
+                        message=(
+                            f"Unsupported {key} {val!r} for block {bid!r}; "
+                            f"expected one of {sorted(allowed_values)}."
+                        ),
                     )
                 )
 
@@ -896,6 +922,27 @@ def compose_circuit(
     actuator = catalog.get_actuator(kinematics.actuator_id)
     mcu_pins = catalog.get_mcu_pin_table()
 
+    compose_warnings: list[DiagnosticItem] = []
+    power_params = inp.block_params.get("power_input_2s_usb_iso", {})
+    explicit_connector = power_params.get("battery_connector")
+    if explicit_connector is not None and explicit_connector != battery.connector:
+        compose_warnings.append(
+            DiagnosticItem(
+                code="BATTERY_CONNECTOR_MISMATCH",
+                severity="warning",
+                field="block_params.power_input_2s_usb_iso.battery_connector",
+                message=(
+                    f"Explicit battery_connector {explicit_connector!r} differs from "
+                    f"selected battery {battery.id!r} connector {battery.connector!r}; "
+                    "honoring explicit override."
+                ),
+                suggestion=(
+                    f"Omit battery_connector or set it to {battery.connector!r} "
+                    f"to match {battery.id!r}."
+                ),
+            )
+        )
+
     counters: dict[str, int] = defaultdict(int)
     expansions: list[_ComponentExpansion] = []
     by_local: dict[tuple[str, str], _ComponentExpansion] = {}
@@ -903,7 +950,12 @@ def compose_circuit(
     for bid in canonical_ids:
         blk = blocks[bid]
         for inst in blk.internal_components:
-            comp_id = _resolve_component_id(bid, inst.component_id, inp.block_params)
+            comp_id = _resolve_component_id(
+                bid,
+                inst.component_id,
+                inp.block_params,
+                default_battery_connector=battery.connector,
+            )
             comp_spec = catalog.get_component(comp_id)
             prefix = _refdes_prefix(comp_spec, inst.local_ref)
             counters[prefix] += 1
@@ -956,7 +1008,7 @@ def compose_circuit(
     )
 
     erc_diags = run_erc(circuit, mcu_pins, battery, actuator)
-    all_diags = [*binding_errors, *erc_diags]
+    all_diags = [*compose_warnings, *binding_errors, *erc_diags]
     errors = [d for d in all_diags if d.severity == "error"]
     warnings = [d for d in all_diags if d.severity == "warning"]
 

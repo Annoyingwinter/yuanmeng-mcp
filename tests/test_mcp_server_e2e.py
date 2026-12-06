@@ -212,7 +212,7 @@ def test_mcp_stdio_subprocess_emits_only_valid_jsonrpc_on_stdout(
     assert "vendor_ref_pending_ee_review" in full_prompt
 
     env = dict(os.environ)
-    env["PYTHONUTF8"] = "1"
+    env.pop("PYTHONUTF8", None)
     proc = subprocess.Popen(
         [sys.executable, "-m", "yuanmeng_mcp.server", "--workspace", str(tmp_path)],
         stdin=subprocess.PIPE,
@@ -309,6 +309,68 @@ def test_mcp_stdio_subprocess_emits_only_valid_jsonrpc_on_stdout(
             "project_status",
         }.issubset(tool_names)
 
+        # 5. tools/call -> kinematics_and_power_solve with Chinese name on native Windows locale
+        kin_call_req = {
+            "jsonrpc": "2.0",
+            "id": 5,
+            "method": "tools/call",
+            "params": {
+                "name": "kinematics_and_power_solve",
+                "arguments": {
+                    "project_id": "stdio_live_pet",
+                    "name": "四足桌宠实时测试",
+                    "target_length_mm": 120.0,
+                    "target_width_mm": 70.0,
+                    "actuator_id": "mg90s",
+                    "battery_id": "lipo_2s_800mah_20c_xt30",
+                    "hip_spacing_x_mm": 100.0,
+                    "hip_spacing_y_mm": 60.0,
+                    "thigh_length_mm": 45.0,
+                    "shin_length_mm": 48.0,
+                },
+            },
+        }
+        proc.stdin.write(json.dumps(kin_call_req, ensure_ascii=False) + "\n")
+        proc.stdin.flush()
+
+        kin_call_resp = _read_jsonrpc_response(proc.stdout, 5, collected_lines)
+        kin_result = kin_call_resp["result"]
+        assert kin_result.get("isError") is not True
+        kin_payload = kin_result.get("structuredContent") or json.loads(
+            kin_result["content"][0]["text"]
+        )
+        assert kin_payload["project_id"] == "stdio_live_pet"
+        assert kin_payload["status"] == "valid"
+        assert kin_payload["errors"] == []
+
+        # 6. tools/call -> circuit_compose
+        circ_call_req = {
+            "jsonrpc": "2.0",
+            "id": 6,
+            "method": "tools/call",
+            "params": {
+                "name": "circuit_compose",
+                "arguments": {
+                    "project_id": "stdio_live_pet",
+                    "block_ids": MANDATORY_BLOCKS,
+                },
+            },
+        }
+        proc.stdin.write(json.dumps(circ_call_req, ensure_ascii=False) + "\n")
+        proc.stdin.flush()
+
+        circ_call_resp = _read_jsonrpc_response(proc.stdout, 6, collected_lines)
+        circ_result = circ_call_resp["result"]
+        assert circ_result.get("isError") is not True
+        circ_payload = circ_result.get("structuredContent") or json.loads(
+            circ_result["content"][0]["text"]
+        )
+        assert circ_payload["project_id"] == "stdio_live_pet"
+        assert circ_payload["status"] == "valid"
+        assert circ_payload["errors"] == []
+        assert circ_payload["bom_count"] > 0
+        assert "待电子工程师复核" in circ_payload["verification_banner"]
+
         proc.stdin.close()
         remaining_stdout = proc.stdout.read()
         stderr_output = proc.stderr.read()
@@ -328,7 +390,15 @@ def test_mcp_stdio_subprocess_emits_only_valid_jsonrpc_on_stdout(
         assert isinstance(msg, dict)
         assert msg.get("jsonrpc") == "2.0"
 
-    assert len(collected_lines) >= 3
+    assert len(collected_lines) >= 6
+
+    project_json = json.loads(
+        (tmp_path / "projects" / "stdio_live_pet" / "project.json").read_text(encoding="utf-8")
+    )
+    assert project_json["stages"]["spec"]["data"]["name"] == "四足桌宠实时测试"
+    assert "待电子工程师复核" in (
+        tmp_path / "projects" / "stdio_live_pet" / "artifacts" / "circuit" / "bom.csv"
+    ).read_text(encoding="utf-8")
 
 
 def test_malformed_inputs_return_invalid_input_without_mutating_valid_state(
@@ -409,4 +479,51 @@ def test_malformed_inputs_return_invalid_input_without_mutating_valid_state(
     # Verify previously valid stages and revisions were neither mutated nor staled
     after_status = svc.project_status(project_id=project_id)
     assert after_status == baseline_status
+
+
+def test_unknown_catalog_ids_return_unknown_catalog_item(
+    tmp_path: Path,
+) -> None:
+    """Unknown actuator_id or battery_id returns UNKNOWN_CATALOG_ITEM with matching field."""
+    svc = YuanmengService(tmp_path)
+
+    bad_act = svc.kinematics_and_power_solve(
+        project_id="unknown_act_proj",
+        name="unknown_act",
+        target_length_mm=120.0,
+        target_width_mm=70.0,
+        actuator_id="nonexistent_servo",
+        battery_id="lipo_2s_800mah_20c_xt30",
+        hip_spacing_x_mm=100.0,
+        hip_spacing_y_mm=60.0,
+        thigh_length_mm=45.0,
+        shin_length_mm=48.0,
+    )
+    assert bad_act["status"] == "failed"
+    assert any(
+        err["code"] == "UNKNOWN_CATALOG_ITEM"
+        and err["severity"] == "error"
+        and err["field"] == "actuator_id"
+        for err in bad_act["errors"]
+    )
+
+    bad_bat = svc.kinematics_and_power_solve(
+        project_id="unknown_bat_proj",
+        name="unknown_bat",
+        target_length_mm=120.0,
+        target_width_mm=70.0,
+        actuator_id="mg90s",
+        battery_id="nonexistent_battery",
+        hip_spacing_x_mm=100.0,
+        hip_spacing_y_mm=60.0,
+        thigh_length_mm=45.0,
+        shin_length_mm=48.0,
+    )
+    assert bad_bat["status"] == "failed"
+    assert any(
+        err["code"] == "UNKNOWN_CATALOG_ITEM"
+        and err["severity"] == "error"
+        and err["field"] == "battery_id"
+        for err in bad_bat["errors"]
+    )
 

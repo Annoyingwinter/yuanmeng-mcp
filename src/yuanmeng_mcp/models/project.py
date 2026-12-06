@@ -36,9 +36,9 @@ class RobotSpecInput(BaseModel):
     """Top-level user design specification for a 4-legged desktop pet."""
 
     name: str
-    target_length_mm: float
-    target_width_mm: float
-    budget_cny: float | None = None
+    target_length_mm: float = Field(gt=0, allow_inf_nan=False)
+    target_width_mm: float = Field(gt=0, allow_inf_nan=False)
+    budget_cny: float | None = Field(default=None, gt=0, allow_inf_nan=False)
     optional_features: list[str] = Field(default_factory=list)
 
 

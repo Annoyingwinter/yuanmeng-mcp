@@ -516,3 +516,135 @@ def test_dev_elkjs_layout_zero_overlap_and_zero_dropped_nets(
     assert neg_proc.returncode != 0, "Expected non-zero exit when a net is dropped"
     assert dropped_net in neg_proc.stderr
 
+
+def test_battery_connector_coherence_defaults_and_mismatch_warning(
+    tmp_path: Path, catalog: CatalogRepository
+) -> None:
+    """Upstream battery.connector drives default J_BAT and mismatches emit BATTERY_CONNECTOR_MISMATCH."""
+    kin_ph20 = solve_kinematics_and_power(
+        KinematicsInput(
+            spec=RobotSpecInput(name="pet_ph20", target_length_mm=120.0, target_width_mm=80.0),
+            actuator_id="mg90s",
+            battery_id="lipo_2s_1000mah_25c_ph20",
+            hip_spacing_x_mm=84.0,
+            hip_spacing_y_mm=64.0,
+            thigh_length_mm=45.0,
+            shin_length_mm=48.0,
+        ),
+        catalog,
+    )
+    assert kin_ph20.errors == []
+
+    # (a) Default block_params={} automatically selects conn_ph20_2p with zero warnings.
+    res_ph20 = compose_circuit(
+        CircuitComposeInput(block_ids=MANDATORY_BLOCKS),
+        kin_ph20,
+        catalog,
+        tmp_path / "ph20_default",
+    )
+    assert res_ph20.errors == []
+    assert res_ph20.warnings == []
+    assert res_ph20.circuit is not None
+    by_local_ph20 = {(c.block_id, c.local_ref): c for c in res_ph20.circuit.components}
+    assert by_local_ph20[("power_input_2s_usb_iso", "J_BAT")].component_id == "conn_ph20_2p"
+
+    # (b) Explicit battery_connector='PH2.0' on an XT30 battery honors override and warns.
+    kin_xt30 = _make_kinematics(catalog)
+    res_mismatch = compose_circuit(
+        CircuitComposeInput(
+            block_ids=MANDATORY_BLOCKS,
+            block_params={"power_input_2s_usb_iso": {"battery_connector": "PH2.0"}},
+        ),
+        kin_xt30,
+        catalog,
+        tmp_path / "xt30_override_ph20",
+    )
+    assert res_mismatch.errors == []
+    assert res_mismatch.circuit is not None
+    by_local_xt30 = {(c.block_id, c.local_ref): c for c in res_mismatch.circuit.components}
+    assert by_local_xt30[("power_input_2s_usb_iso", "J_BAT")].component_id == "conn_ph20_2p"
+    assert any(
+        w.code == "BATTERY_CONNECTOR_MISMATCH"
+        and w.severity == "warning"
+        and w.field == "block_params.power_input_2s_usb_iso.battery_connector"
+        for w in res_mismatch.warnings
+    )
+
+
+def test_block_params_rejects_unknown_keys_and_unhashable_values(
+    tmp_path: Path, catalog: CatalogRepository
+) -> None:
+    """Unknown block_params keys and non-string/unhashable values return INVALID_BLOCK_PARAM cleanly."""
+    kin = _make_kinematics(catalog)
+
+    # 1. Unknown key typo on servo_pca9685_8ch_split
+    res_typo = compose_circuit(
+        CircuitComposeInput(
+            block_ids=MANDATORY_BLOCKS,
+            block_params={"servo_pca9685_8ch_split": {"orientation": "right_angle"}},
+        ),
+        kin,
+        catalog,
+        tmp_path / "typo_key",
+    )
+    assert res_typo.circuit is None
+    assert any(
+        e.code == "INVALID_BLOCK_PARAM"
+        and e.severity == "error"
+        and e.field == "block_params.servo_pca9685_8ch_split.orientation"
+        for e in res_typo.errors
+    )
+
+    # 2. Unknown key on a block with no runtime-overridable parameters
+    res_no_params = compose_circuit(
+        CircuitComposeInput(
+            block_ids=MANDATORY_BLOCKS,
+            block_params={"buck_logic_3v3": {"v_out": "5.0"}},
+        ),
+        kin,
+        catalog,
+        tmp_path / "no_param_block",
+    )
+    assert res_no_params.circuit is None
+    assert any(
+        e.code == "INVALID_BLOCK_PARAM"
+        and e.severity == "error"
+        and e.field == "block_params.buck_logic_3v3.v_out"
+        for e in res_no_params.errors
+    )
+
+    # 3. Unhashable list/dict values emit INVALID_BLOCK_PARAM instead of raising TypeError
+    res_list = compose_circuit(
+        CircuitComposeInput(
+            block_ids=MANDATORY_BLOCKS,
+            block_params={"servo_pca9685_8ch_split": {"header_orientation": ["right_angle"]}},
+        ),
+        kin,
+        catalog,
+        tmp_path / "unhashable_list",
+    )
+    assert res_list.circuit is None
+    assert any(
+        e.code == "INVALID_BLOCK_PARAM"
+        and e.severity == "error"
+        and e.field == "block_params.servo_pca9685_8ch_split.header_orientation"
+        for e in res_list.errors
+    )
+
+    res_dict = compose_circuit(
+        CircuitComposeInput(
+            block_ids=MANDATORY_BLOCKS,
+            block_params={"power_input_2s_usb_iso": {"battery_connector": {"bad": "PH2.0"}}},
+        ),
+        kin,
+        catalog,
+        tmp_path / "unhashable_dict",
+    )
+    assert res_dict.circuit is None
+    assert any(
+        e.code == "INVALID_BLOCK_PARAM"
+        and e.severity == "error"
+        and e.field == "block_params.power_input_2s_usb_iso.battery_connector"
+        for e in res_dict.errors
+    )
+

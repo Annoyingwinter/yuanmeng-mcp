@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from yuanmeng_mcp.catalog.loader import CatalogRepository
 from yuanmeng_mcp.models.catalog import ActuatorSpec, BatterySpec
@@ -50,10 +50,10 @@ class KinematicsInput(BaseModel):
     spec: RobotSpecInput
     actuator_id: str
     battery_id: str
-    hip_spacing_x_mm: float
-    hip_spacing_y_mm: float
-    thigh_length_mm: float
-    shin_length_mm: float
+    hip_spacing_x_mm: float = Field(gt=0, allow_inf_nan=False)
+    hip_spacing_y_mm: float = Field(gt=0, allow_inf_nan=False)
+    thigh_length_mm: float = Field(gt=0, allow_inf_nan=False)
+    shin_length_mm: float = Field(gt=0, allow_inf_nan=False)
     joint_limits_deg: dict[str, tuple[float, float]] | None = None
     poses_deg: dict[str, dict[str, float]] | None = None
 

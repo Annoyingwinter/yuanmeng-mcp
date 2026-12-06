@@ -13,6 +13,7 @@ AI硬件设计平台原型评审意见_Gemini.md
 
 # Python / uv
 .venv/
+uv.lock
 __pycache__/
 *.py[cod]
 *.egg-info/

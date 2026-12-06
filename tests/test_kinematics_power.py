@@ -2,10 +2,16 @@
 
 from __future__ import annotations
 
+import math
+from pathlib import Path
+
 import pytest
+from pydantic import ValidationError
 
 from yuanmeng_mcp.catalog.loader import CatalogRepository
+from yuanmeng_mcp.models.catalog import BatterySpec
 from yuanmeng_mcp.models.project import RobotSpecInput
+from yuanmeng_mcp.server import YuanmengService
 from yuanmeng_mcp.solvers.kinematics import (
     KinematicsInput,
     solve_kinematics_and_power,
@@ -356,3 +362,116 @@ def test_narrow_envelope_emits_body_envelope_insufficient(
     assert res.body_envelope.outer_width_mm == pytest.approx(28.0)
     assert res.body_envelope.pcb_cavity_max_mm[1] == pytest.approx(32.0)
     assert "BODY_ENVELOPE_INSUFFICIENT" in {e.code for e in res.errors}
+
+
+def test_physical_and_electrical_constraints_reject_zero_negative_and_non_finite(
+    tmp_path: Path, catalog: CatalogRepository
+) -> None:
+    """Physical and electrical models reject <=0, out-of-range, and NaN/Inf inputs."""
+    # RobotSpecInput
+    for kwargs in (
+        {"target_length_mm": 0.0, "target_width_mm": 70.0},
+        {"target_length_mm": 120.0, "target_width_mm": -10.0},
+        {"target_length_mm": float("nan"), "target_width_mm": 70.0},
+        {"target_length_mm": 120.0, "target_width_mm": 70.0, "budget_cny": 0.0},
+        {"target_length_mm": 120.0, "target_width_mm": 70.0, "budget_cny": float("nan")},
+    ):
+        with pytest.raises(ValidationError):
+            RobotSpecInput(name="bad_spec", **kwargs)
+
+    # KinematicsInput
+    base_kin_kwargs = {
+        "spec": _base_spec(),
+        "actuator_id": "mg90s",
+        "battery_id": "lipo_2s_800mah_20c_xt30",
+        "hip_spacing_x_mm": 100.0,
+        "hip_spacing_y_mm": 60.0,
+        "thigh_length_mm": 45.0,
+        "shin_length_mm": 48.0,
+    }
+    for bad_field, bad_val in (
+        ("hip_spacing_x_mm", 0.0),
+        ("hip_spacing_y_mm", float("inf")),
+        ("thigh_length_mm", -15.0),
+        ("shin_length_mm", 0.0),
+        ("shin_length_mm", float("nan")),
+    ):
+        with pytest.raises(ValidationError):
+            KinematicsInput(**{**base_kin_kwargs, bad_field: bad_val})
+
+    # PowerRailInput
+    base_rail_kwargs = {
+        "net": "+5V_SERVO_L",
+        "v_out": 5.03,
+        "i_cont_a": 6.0,
+        "i_ocp_min_a": 6.6,
+        "duty_max": 0.85,
+        "efficiency": 0.88,
+        "servo_count": 4,
+        "i_logic_peak_a": 0.0,
+    }
+    for bad_field, bad_val in (
+        ("v_out", 0.0),
+        ("i_cont_a", -1.0),
+        ("i_ocp_min_a", float("nan")),
+        ("duty_max", 0.0),
+        ("duty_max", 1.1),
+        ("efficiency", 0.0),
+        ("efficiency", 1.05),
+        ("efficiency", float("nan")),
+        ("servo_count", -1),
+        ("i_logic_peak_a", -0.1),
+        ("i_logic_peak_a", float("inf")),
+    ):
+        with pytest.raises(ValidationError):
+            PowerRailInput(**{**base_rail_kwargs, bad_field: bad_val})
+
+    # LdoCheckInput
+    for kwargs in (
+        {"refdes": "U1", "v_in_max": 0.0, "v_out": 3.3, "i_load_a": 0.1},
+        {"refdes": "U1", "v_in_max": 5.0, "v_out": float("nan"), "i_load_a": 0.1},
+        {"refdes": "U1", "v_in_max": 5.0, "v_out": 3.3, "i_load_a": -0.05},
+    ):
+        with pytest.raises(ValidationError):
+            LdoCheckInput(**kwargs)
+    assert LdoCheckInput(refdes="U1", v_in_max=5.0, v_out=3.3, i_load_a=0.0).i_load_a == 0.0
+
+    # BatterySpec
+    base_bat_data = catalog.get_battery("lipo_2s_800mah_20c_xt30").model_dump()
+    for bad_field, bad_val in (
+        ("capacity_ah", 0.0),
+        ("c_rate", -10.0),
+        ("v_min", math.nan),
+        ("v_nom", 0.0),
+        ("v_max", math.inf),
+    ):
+        with pytest.raises(ValidationError):
+            BatterySpec.model_validate({**base_bat_data, bad_field: bad_val})
+
+    # YuanmengService returns structured INVALID_INPUT errors cleanly
+    svc = YuanmengService(tmp_path)
+    valid_service_kwargs = {
+        "project_id": "invalid_num_guard",
+        "name": "yuanmeng_pet",
+        "target_length_mm": 120.0,
+        "target_width_mm": 70.0,
+        "actuator_id": "mg90s",
+        "battery_id": "lipo_2s_800mah_20c_xt30",
+        "hip_spacing_x_mm": 100.0,
+        "hip_spacing_y_mm": 60.0,
+        "thigh_length_mm": 45.0,
+        "shin_length_mm": 48.0,
+    }
+    for bad_field, bad_val in (
+        ("target_length_mm", 0.0),
+        ("thigh_length_mm", -20.0),
+        ("shin_length_mm", float("nan")),
+        ("budget_cny", 0.0),
+    ):
+        res = svc.kinematics_and_power_solve(**{**valid_service_kwargs, bad_field: bad_val})
+        assert res["status"] == "failed"
+        assert res["revision"] == 0
+        assert any(
+            err["code"] == "INVALID_INPUT" and err["severity"] == "error"
+            for err in res["errors"]
+        )

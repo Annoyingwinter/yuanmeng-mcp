@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from yuanmeng_mcp.models.catalog import ActuatorSpec, BatterySpec
 from yuanmeng_mcp.models.project import DiagnosticItem
@@ -44,22 +44,22 @@ class PowerRailInput(BaseModel):
     """Electrical rating and load summary for a single regulated power rail."""
 
     net: str
-    v_out: float
-    i_cont_a: float
-    i_ocp_min_a: float
-    duty_max: float
-    efficiency: float = 0.85
-    servo_count: int = 0
-    i_logic_peak_a: float = 0.0
+    v_out: float = Field(gt=0, allow_inf_nan=False)
+    i_cont_a: float = Field(gt=0, allow_inf_nan=False)
+    i_ocp_min_a: float = Field(gt=0, allow_inf_nan=False)
+    duty_max: float = Field(gt=0, le=1.0, allow_inf_nan=False)
+    efficiency: float = Field(default=0.85, gt=0, le=1.0, allow_inf_nan=False)
+    servo_count: int = Field(default=0, ge=0)
+    i_logic_peak_a: float = Field(default=0.0, ge=0, allow_inf_nan=False)
 
 
 class LdoCheckInput(BaseModel):
     """Linear regulator thermal dissipation check input."""
 
     refdes: str
-    v_in_max: float
-    v_out: float
-    i_load_a: float
+    v_in_max: float = Field(gt=0, allow_inf_nan=False)
+    v_out: float = Field(gt=0, allow_inf_nan=False)
+    i_load_a: float = Field(ge=0, allow_inf_nan=False)
 
 
 class PowerBudgetSummary(BaseModel):

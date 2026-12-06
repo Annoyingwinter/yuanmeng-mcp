@@ -48,11 +48,11 @@ class BatterySpec(BaseModel):
     id: str
     model_name: str
     cells_s: int
-    capacity_ah: float
-    c_rate: float
-    v_min: float
-    v_nom: float
-    v_max: float
+    capacity_ah: float = Field(gt=0, allow_inf_nan=False)
+    c_rate: float = Field(gt=0, allow_inf_nan=False)
+    v_min: float = Field(gt=0, allow_inf_nan=False)
+    v_nom: float = Field(gt=0, allow_inf_nan=False)
+    v_max: float = Field(gt=0, allow_inf_nan=False)
     dims_mm: tuple[float, float, float]
     connector: Literal["XT30", "PH2.0"]
     mass_g: float
