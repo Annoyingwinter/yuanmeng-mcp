@@ -1,0 +1,102 @@
+{
+  "block_id": "servo_pca9685_8ch_split",
+  "name": "PCA9685 I2C 8-Channel Split-Rail Servo Driver with OE Pull-Up & 220R Series Resistors",
+  "mandatory": true,
+  "source_reference": "NXP PCA9685PW Typical Application Circuit + OE Hardware Power-On Anti-Twitch Pull-Up",
+  "datasheet_url": "https://www.nxp.com/docs/en/data-sheet/PCA9685.pdf",
+  "datasheet_page": "Table 3 p. 6, Fig. 17",
+  "datasheet_verified": true,
+  "verification_status": "vendor_ref_pending_ee_review",
+  "electrical_ratings": {
+    "v_dd_min_v": 2.3,
+    "v_dd_max_v": 5.5,
+    "v_dd_nom_v": 3.3,
+    "v_servo_nom_v": 5.03,
+    "i2c_freq_max_hz": 1000000.0
+  },
+  "internal_components": [
+    {"local_ref": "U_PCA", "component_id": "nxp_pca9685pw", "role": "16-channel 12-bit I2C PWM controller (addr 0x40)", "datasheet_page": "p. 6"},
+    {"local_ref": "C_PCA_100N", "component_id": "cap_100nf_0603", "role": "PCA9685 VDD HF decoupling capacitor", "datasheet_page": "p. 43"},
+    {"local_ref": "C_PCA_10U", "component_id": "cap_10uf_0805", "role": "PCA9685 VDD bulk decoupling capacitor", "datasheet_page": "p. 43"},
+    {"local_ref": "R_OE_PU", "component_id": "res_10k_0603", "role": "Active-low OE 10k pull-up to +3V3 (anti-twitch on boot)", "datasheet_page": "p. 6"},
+    {"local_ref": "R_I2C_SDA_PU", "component_id": "res_4k7_0603", "role": "I2C SDA 4.7k pull-up to +3V3", "datasheet_page": "p. 6"},
+    {"local_ref": "R_I2C_SCL_PU", "component_id": "res_4k7_0603", "role": "I2C SCL 4.7k pull-up to +3V3", "datasheet_page": "p. 6"},
+    {"local_ref": "R_PWM_L0", "component_id": "res_220r_0603", "role": "Left servo 0 (FL hip) 220R PWM series resistor", "datasheet_page": "p. 43"},
+    {"local_ref": "R_PWM_L1", "component_id": "res_220r_0603", "role": "Left servo 1 (FL knee) 220R PWM series resistor", "datasheet_page": "p. 43"},
+    {"local_ref": "R_PWM_L2", "component_id": "res_220r_0603", "role": "Left servo 2 (RL hip) 220R PWM series resistor", "datasheet_page": "p. 43"},
+    {"local_ref": "R_PWM_L3", "component_id": "res_220r_0603", "role": "Left servo 3 (RL knee) 220R PWM series resistor", "datasheet_page": "p. 43"},
+    {"local_ref": "R_PWM_R0", "component_id": "res_220r_0603", "role": "Right servo 0 (FR hip) 220R PWM series resistor", "datasheet_page": "p. 43"},
+    {"local_ref": "R_PWM_R1", "component_id": "res_220r_0603", "role": "Right servo 1 (FR knee) 220R PWM series resistor", "datasheet_page": "p. 43"},
+    {"local_ref": "R_PWM_R2", "component_id": "res_220r_0603", "role": "Right servo 2 (RR hip) 220R PWM series resistor", "datasheet_page": "p. 43"},
+    {"local_ref": "R_PWM_R3", "component_id": "res_220r_0603", "role": "Right servo 3 (RR knee) 220R PWM series resistor", "datasheet_page": "p. 43"},
+    {"local_ref": "J_SRV_L0", "component_id": "conn_pinheader_1x03_vert", "role": "Left servo 0 header (FL hip)", "datasheet_page": "p. 1"},
+    {"local_ref": "J_SRV_L1", "component_id": "conn_pinheader_1x03_vert", "role": "Left servo 1 header (FL knee)", "datasheet_page": "p. 1"},
+    {"local_ref": "J_SRV_L2", "component_id": "conn_pinheader_1x03_vert", "role": "Left servo 2 header (RL hip)", "datasheet_page": "p. 1"},
+    {"local_ref": "J_SRV_L3", "component_id": "conn_pinheader_1x03_vert", "role": "Left servo 3 header (RL knee)", "datasheet_page": "p. 1"},
+    {"local_ref": "J_SRV_R0", "component_id": "conn_pinheader_1x03_vert", "role": "Right servo 0 header (FR hip)", "datasheet_page": "p. 1"},
+    {"local_ref": "J_SRV_R1", "component_id": "conn_pinheader_1x03_vert", "role": "Right servo 1 header (FR knee)", "datasheet_page": "p. 1"},
+    {"local_ref": "J_SRV_R2", "component_id": "conn_pinheader_1x03_vert", "role": "Right servo 2 header (RR hip)", "datasheet_page": "p. 1"},
+    {"local_ref": "J_SRV_R3", "component_id": "conn_pinheader_1x03_vert", "role": "Right servo 3 header (RR knee)", "datasheet_page": "p. 1"}
+  ],
+  "internal_nets": [
+    {
+      "name": "+3V3",
+      "pins": ["U_PCA.VDD", "C_PCA_100N.1", "C_PCA_10U.1", "R_OE_PU.1", "R_I2C_SDA_PU.1", "R_I2C_SCL_PU.1"],
+      "power_domain": "3V3"
+    },
+    {"name": "PCA_OE_CTRL", "pins": ["U_PCA.OE", "R_OE_PU.2"], "power_domain": "3V3"},
+    {"name": "I2C_SDA", "pins": ["U_PCA.SDA", "R_I2C_SDA_PU.2"], "power_domain": "3V3"},
+    {"name": "I2C_SCL", "pins": ["U_PCA.SCL", "R_I2C_SCL_PU.2"], "power_domain": "3V3"},
+    {"name": "PCA_LED0_PRE", "pins": ["U_PCA.LED0", "R_PWM_L0.1"], "power_domain": "3V3"},
+    {"name": "PWM_SRV_L0", "pins": ["R_PWM_L0.2", "J_SRV_L0.PWM"], "power_domain": "3V3"},
+    {"name": "PCA_LED1_PRE", "pins": ["U_PCA.LED1", "R_PWM_L1.1"], "power_domain": "3V3"},
+    {"name": "PWM_SRV_L1", "pins": ["R_PWM_L1.2", "J_SRV_L1.PWM"], "power_domain": "3V3"},
+    {"name": "PCA_LED2_PRE", "pins": ["U_PCA.LED2", "R_PWM_L2.1"], "power_domain": "3V3"},
+    {"name": "PWM_SRV_L2", "pins": ["R_PWM_L2.2", "J_SRV_L2.PWM"], "power_domain": "3V3"},
+    {"name": "PCA_LED3_PRE", "pins": ["U_PCA.LED3", "R_PWM_L3.1"], "power_domain": "3V3"},
+    {"name": "PWM_SRV_L3", "pins": ["R_PWM_L3.2", "J_SRV_L3.PWM"], "power_domain": "3V3"},
+    {"name": "PCA_LED4_PRE", "pins": ["U_PCA.LED4", "R_PWM_R0.1"], "power_domain": "3V3"},
+    {"name": "PWM_SRV_R0", "pins": ["R_PWM_R0.2", "J_SRV_R0.PWM"], "power_domain": "3V3"},
+    {"name": "PCA_LED5_PRE", "pins": ["U_PCA.LED5", "R_PWM_R1.1"], "power_domain": "3V3"},
+    {"name": "PWM_SRV_R1", "pins": ["R_PWM_R1.2", "J_SRV_R1.PWM"], "power_domain": "3V3"},
+    {"name": "PCA_LED6_PRE", "pins": ["U_PCA.LED6", "R_PWM_R2.1"], "power_domain": "3V3"},
+    {"name": "PWM_SRV_R2", "pins": ["R_PWM_R2.2", "J_SRV_R2.PWM"], "power_domain": "3V3"},
+    {"name": "PCA_LED7_PRE", "pins": ["U_PCA.LED7", "R_PWM_R3.1"], "power_domain": "3V3"},
+    {"name": "PWM_SRV_R3", "pins": ["R_PWM_R3.2", "J_SRV_R3.PWM"], "power_domain": "3V3"},
+    {
+      "name": "+5V_SERVO_L",
+      "pins": ["J_SRV_L0.VCC", "J_SRV_L1.VCC", "J_SRV_L2.VCC", "J_SRV_L3.VCC"],
+      "power_domain": "+5V_SERVO_L"
+    },
+    {
+      "name": "+5V_SERVO_R",
+      "pins": ["J_SRV_R0.VCC", "J_SRV_R1.VCC", "J_SRV_R2.VCC", "J_SRV_R3.VCC"],
+      "power_domain": "+5V_SERVO_R"
+    },
+    {
+      "name": "GND",
+      "pins": [
+        "U_PCA.A0", "U_PCA.A1", "U_PCA.A2", "U_PCA.A3", "U_PCA.A4", "U_PCA.A5",
+        "U_PCA.VSS", "U_PCA.EXTCLK", "C_PCA_100N.2", "C_PCA_10U.2",
+        "J_SRV_L0.GND", "J_SRV_L1.GND", "J_SRV_L2.GND", "J_SRV_L3.GND",
+        "J_SRV_R0.GND", "J_SRV_R1.GND", "J_SRV_R2.GND", "J_SRV_R3.GND"
+      ],
+      "power_domain": "GND"
+    }
+  ],
+  "external_ports": [
+    {"port_name": "+3V3", "pin_ref": "U_PCA.VDD", "port_kind": "power", "power_domain": "3V3"},
+    {"port_name": "+5V_SERVO_L", "pin_ref": "J_SRV_L0.VCC", "port_kind": "power", "power_domain": "+5V_SERVO_L"},
+    {"port_name": "+5V_SERVO_R", "pin_ref": "J_SRV_R0.VCC", "port_kind": "power", "power_domain": "+5V_SERVO_R"},
+    {"port_name": "GND", "pin_ref": "U_PCA.VSS", "port_kind": "gnd", "power_domain": "GND"},
+    {"port_name": "I2C_SDA", "pin_ref": "U_PCA.SDA", "port_kind": "signal", "required_capability": "I2C", "power_domain": "3V3", "i2c_address_7bit": "0x40"},
+    {"port_name": "I2C_SCL", "pin_ref": "U_PCA.SCL", "port_kind": "signal", "required_capability": "I2C", "power_domain": "3V3", "i2c_address_7bit": "0x40"},
+    {"port_name": "OE_CTRL", "pin_ref": "U_PCA.OE", "port_kind": "signal", "required_capability": "GPIO", "power_domain": "3V3"}
+  ],
+  "parameters": {
+    "header_orientation": "vertical",
+    "supported_header_orientations": ["vertical", "right_angle"],
+    "i2c_address_7bit": "0x40",
+    "servo_channels_used": 8
+  }
+}

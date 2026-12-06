@@ -1,0 +1,98 @@
+{
+  "block_id": "buck_servo_dual_5v",
+  "name": "Dual-Rail 5.03V/6A Synchronous Buck Converter for Left/Right Servo Banks (TPS56628)",
+  "mandatory": true,
+  "source_reference": "TI TPS56628DDA 5.0V/6A Typical Application Schematic (SLVSB80) — dual independent L/R rails sized for 4x MG92B stall",
+  "datasheet_url": "https://www.ti.com/lit/ds/symlink/tps56628.pdf",
+  "datasheet_page": "pp. 3, 5, 13",
+  "datasheet_verified": true,
+  "verification_status": "vendor_ref_pending_ee_review",
+  "electrical_ratings": {
+    "v_in_min_v": 4.5,
+    "v_in_max_v": 18.0,
+    "v_out_v": 5.03,
+    "i_cont_a": 6.0,
+    "ocp_min_a": 6.6,
+    "duty_max": 0.85,
+    "efficiency": 0.88,
+    "v_ref_v": 0.76
+  },
+  "internal_components": [
+    {"local_ref": "U_BUCK_L", "component_id": "ti_tps56628dda", "role": "Left servo bank 6A buck converter", "datasheet_page": "p. 3, 13"},
+    {"local_ref": "C_IN_L1", "component_id": "cap_10uf_0805", "role": "Left buck input ceramic capacitor 1", "datasheet_page": "p. 13"},
+    {"local_ref": "C_IN_L2", "component_id": "cap_10uf_0805", "role": "Left buck input ceramic capacitor 2", "datasheet_page": "p. 13"},
+    {"local_ref": "R_EN_L", "component_id": "res_100k_0603", "role": "Left buck EN pull-up to VBAT", "datasheet_page": "p. 13"},
+    {"local_ref": "C_VREG_L", "component_id": "cap_1uf_0603", "role": "Left buck internal VREG5 bypass capacitor", "datasheet_page": "p. 13"},
+    {"local_ref": "C_BST_L", "component_id": "cap_100nf_0603", "role": "Left buck bootstrap capacitor", "datasheet_page": "p. 13"},
+    {"local_ref": "L_SERVO_L", "component_id": "ind_2u2_8a_smd", "role": "Left buck 2.2uH >=8A shielded inductor", "datasheet_page": "p. 13"},
+    {"local_ref": "R_FB_TOP_L", "component_id": "res_56k2_0603", "role": "Left buck feedback top resistor (5.03V)", "datasheet_page": "p. 13"},
+    {"local_ref": "R_FB_BOT_L", "component_id": "res_10k_0603", "role": "Left buck feedback bottom resistor", "datasheet_page": "p. 13"},
+    {"local_ref": "C_OUT_SOLID_L", "component_id": "cap_220uf_10v_polymer", "role": "Left buck low-profile bulk polymer capacitor", "datasheet_page": "p. 13"},
+    {"local_ref": "C_OUT_MLCC_L1", "component_id": "cap_22uf_0805", "role": "Left buck output MLCC 1", "datasheet_page": "p. 13"},
+    {"local_ref": "C_OUT_MLCC_L2", "component_id": "cap_22uf_0805", "role": "Left buck output MLCC 2", "datasheet_page": "p. 13"},
+
+    {"local_ref": "U_BUCK_R", "component_id": "ti_tps56628dda", "role": "Right servo bank 6A buck converter", "datasheet_page": "p. 3, 13"},
+    {"local_ref": "C_IN_R1", "component_id": "cap_10uf_0805", "role": "Right buck input ceramic capacitor 1", "datasheet_page": "p. 13"},
+    {"local_ref": "C_IN_R2", "component_id": "cap_10uf_0805", "role": "Right buck input ceramic capacitor 2", "datasheet_page": "p. 13"},
+    {"local_ref": "R_EN_R", "component_id": "res_100k_0603", "role": "Right buck EN pull-up to VBAT", "datasheet_page": "p. 13"},
+    {"local_ref": "C_VREG_R", "component_id": "cap_1uf_0603", "role": "Right buck internal VREG5 bypass capacitor", "datasheet_page": "p. 13"},
+    {"local_ref": "C_BST_R", "component_id": "cap_100nf_0603", "role": "Right buck bootstrap capacitor", "datasheet_page": "p. 13"},
+    {"local_ref": "L_SERVO_R", "component_id": "ind_2u2_8a_smd", "role": "Right buck 2.2uH >=8A shielded inductor", "datasheet_page": "p. 13"},
+    {"local_ref": "R_FB_TOP_R", "component_id": "res_56k2_0603", "role": "Right buck feedback top resistor (5.03V)", "datasheet_page": "p. 13"},
+    {"local_ref": "R_FB_BOT_R", "component_id": "res_10k_0603", "role": "Right buck feedback bottom resistor", "datasheet_page": "p. 13"},
+    {"local_ref": "C_OUT_SOLID_R", "component_id": "cap_220uf_10v_polymer", "role": "Right buck low-profile bulk polymer capacitor", "datasheet_page": "p. 13"},
+    {"local_ref": "C_OUT_MLCC_R1", "component_id": "cap_22uf_0805", "role": "Right buck output MLCC 1", "datasheet_page": "p. 13"},
+    {"local_ref": "C_OUT_MLCC_R2", "component_id": "cap_22uf_0805", "role": "Right buck output MLCC 2", "datasheet_page": "p. 13"}
+  ],
+  "internal_nets": [
+    {
+      "name": "VBAT",
+      "pins": [
+        "U_BUCK_L.VIN", "C_IN_L1.1", "C_IN_L2.1", "R_EN_L.1",
+        "U_BUCK_R.VIN", "C_IN_R1.1", "C_IN_R2.1", "R_EN_R.1"
+      ],
+      "power_domain": "VBAT"
+    },
+    {"name": "BUCK_L_EN", "pins": ["U_BUCK_L.EN", "R_EN_L.2"], "power_domain": "VBAT"},
+    {"name": "BUCK_L_VREG", "pins": ["U_BUCK_L.VREG", "C_VREG_L.1"], "power_domain": "VREG5"},
+    {"name": "BUCK_L_SW", "pins": ["U_BUCK_L.SW", "C_BST_L.1", "L_SERVO_L.1"], "power_domain": "+5V_SERVO_L"},
+    {"name": "BUCK_L_VBST", "pins": ["U_BUCK_L.VBST", "C_BST_L.2"], "power_domain": "+5V_SERVO_L"},
+    {"name": "BUCK_L_VFB", "pins": ["U_BUCK_L.VFB", "R_FB_TOP_L.2", "R_FB_BOT_L.1"], "power_domain": "+5V_SERVO_L"},
+    {
+      "name": "+5V_SERVO_L",
+      "pins": ["L_SERVO_L.2", "R_FB_TOP_L.1", "C_OUT_SOLID_L.1", "C_OUT_MLCC_L1.1", "C_OUT_MLCC_L2.1"],
+      "power_domain": "+5V_SERVO_L"
+    },
+    {"name": "BUCK_R_EN", "pins": ["U_BUCK_R.EN", "R_EN_R.2"], "power_domain": "VBAT"},
+    {"name": "BUCK_R_VREG", "pins": ["U_BUCK_R.VREG", "C_VREG_R.1"], "power_domain": "VREG5"},
+    {"name": "BUCK_R_SW", "pins": ["U_BUCK_R.SW", "C_BST_R.1", "L_SERVO_R.1"], "power_domain": "+5V_SERVO_R"},
+    {"name": "BUCK_R_VBST", "pins": ["U_BUCK_R.VBST", "C_BST_R.2"], "power_domain": "+5V_SERVO_R"},
+    {"name": "BUCK_R_VFB", "pins": ["U_BUCK_R.VFB", "R_FB_TOP_R.2", "R_FB_BOT_R.1"], "power_domain": "+5V_SERVO_R"},
+    {
+      "name": "+5V_SERVO_R",
+      "pins": ["L_SERVO_R.2", "R_FB_TOP_R.1", "C_OUT_SOLID_R.1", "C_OUT_MLCC_R1.1", "C_OUT_MLCC_R2.1"],
+      "power_domain": "+5V_SERVO_R"
+    },
+    {
+      "name": "GND",
+      "pins": [
+        "U_BUCK_L.GND", "U_BUCK_L.EPAD", "C_IN_L1.2", "C_IN_L2.2", "C_VREG_L.2", "R_FB_BOT_L.2",
+        "C_OUT_SOLID_L.2", "C_OUT_MLCC_L1.2", "C_OUT_MLCC_L2.2",
+        "U_BUCK_R.GND", "U_BUCK_R.EPAD", "C_IN_R1.2", "C_IN_R2.2", "C_VREG_R.2", "R_FB_BOT_R.2",
+        "C_OUT_SOLID_R.2", "C_OUT_MLCC_R1.2", "C_OUT_MLCC_R2.2"
+      ],
+      "power_domain": "GND"
+    }
+  ],
+  "external_ports": [
+    {"port_name": "VBAT", "pin_ref": "U_BUCK_L.VIN", "port_kind": "power", "power_domain": "VBAT"},
+    {"port_name": "+5V_SERVO_L", "pin_ref": "L_SERVO_L.2", "port_kind": "power", "power_domain": "+5V_SERVO_L"},
+    {"port_name": "+5V_SERVO_R", "pin_ref": "L_SERVO_R.2", "port_kind": "power", "power_domain": "+5V_SERVO_R"},
+    {"port_name": "GND", "pin_ref": "U_BUCK_L.GND", "port_kind": "gnd", "power_domain": "GND"}
+  ],
+  "parameters": {
+    "rail_count": 2,
+    "servos_per_rail_max": 4,
+    "v_out_nominal_v": 5.03
+  }
+}

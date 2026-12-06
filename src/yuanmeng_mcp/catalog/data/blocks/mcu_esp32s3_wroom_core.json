@@ -1,0 +1,74 @@
+{
+  "block_id": "mcu_esp32s3_wroom_core",
+  "name": "ESP32-S3-WROOM-1-N16R8 Core System, Reset/Boot Buttons, Decoupling & Native USB-C",
+  "mandatory": true,
+  "source_reference": "Espressif ESP32-S3-DevKitC-1 Reference Schematic & ESP32-S3 Hardware Design Guidelines",
+  "datasheet_url": "https://www.espressif.com/sites/default/files/documentation/esp32-s3-wroom-1_wroom-1u_datasheet_en.pdf",
+  "datasheet_page": "pp. 11-13, 25",
+  "datasheet_verified": true,
+  "verification_status": "vendor_ref_pending_ee_review",
+  "electrical_ratings": {
+    "v_in_min_v": 3.0,
+    "v_in_max_v": 3.6,
+    "v_nom_v": 3.3,
+    "i_peak_a": 0.5
+  },
+  "internal_components": [
+    {"local_ref": "U_MCU", "component_id": "esp32_s3_wroom_1_n16r8", "role": "Main Wi-Fi/BLE MCU module (16MB Flash, 8MB Octal PSRAM)", "datasheet_page": "pp. 11-13"},
+    {"local_ref": "C_MCU_BULK", "component_id": "cap_22uf_0805", "role": "ESP32-S3 3V3 bulk decoupling capacitor", "datasheet_page": "p. 25"},
+    {"local_ref": "C_MCU_10U", "component_id": "cap_10uf_0805", "role": "ESP32-S3 3V3 medium decoupling capacitor", "datasheet_page": "p. 25"},
+    {"local_ref": "C_MCU_100N_1", "component_id": "cap_100nf_0603", "role": "ESP32-S3 3V3 HF bypass capacitor 1", "datasheet_page": "p. 25"},
+    {"local_ref": "C_MCU_100N_2", "component_id": "cap_100nf_0603", "role": "ESP32-S3 3V3 HF bypass capacitor 2", "datasheet_page": "p. 25"},
+    {"local_ref": "R_EN_PU", "component_id": "res_10k_0603", "role": "EN (CHIP_PU) power-on-reset pull-up resistor", "datasheet_page": "p. 25"},
+    {"local_ref": "C_EN_RST", "component_id": "cap_1uf_0603", "role": "EN (CHIP_PU) power-on-reset delay capacitor", "datasheet_page": "p. 25"},
+    {"local_ref": "SW_RST", "component_id": "sw_tact_smd_2p", "role": "Reset (EN) tactile pushbutton", "datasheet_page": "p. 1"},
+    {"local_ref": "R_BOOT_PU", "component_id": "res_10k_0603", "role": "GPIO0 boot-mode pull-up resistor", "datasheet_page": "p. 25"},
+    {"local_ref": "C_BOOT_DEB", "component_id": "cap_100nf_0603", "role": "GPIO0 boot button debounce capacitor", "datasheet_page": "p. 25"},
+    {"local_ref": "SW_BOOT", "component_id": "sw_tact_smd_2p", "role": "Boot (GPIO0) tactile pushbutton", "datasheet_page": "p. 1"},
+    {"local_ref": "J_USBC", "component_id": "conn_usbc_16p", "role": "USB 2.0 Type-C 16P receptacle", "datasheet_page": "p. 1"},
+    {"local_ref": "R_CC1", "component_id": "res_5k1_0603", "role": "Type-C CC1 5.1k UFP pull-down resistor", "datasheet_page": "p. 1"},
+    {"local_ref": "R_CC2", "component_id": "res_5k1_0603", "role": "Type-C CC2 5.1k UFP pull-down resistor", "datasheet_page": "p. 1"},
+    {"local_ref": "U_USB_ESD", "component_id": "st_usblc6_2sc6", "role": "USB 2.0 ESD protection array (IEC 61000-4-2)", "datasheet_page": "pp. 1-2"},
+    {"local_ref": "R_USB_DP", "component_id": "res_22r_0603", "role": "USB D+ series damping resistor", "datasheet_page": "p. 25"},
+    {"local_ref": "R_USB_DN", "component_id": "res_22r_0603", "role": "USB D- series damping resistor", "datasheet_page": "p. 25"}
+  ],
+  "internal_nets": [
+    {
+      "name": "+3V3",
+      "pins": [
+        "U_MCU.3V3", "C_MCU_BULK.1", "C_MCU_10U.1", "C_MCU_100N_1.1", "C_MCU_100N_2.1",
+        "R_EN_PU.1", "R_BOOT_PU.1"
+      ],
+      "power_domain": "3V3"
+    },
+    {"name": "MCU_EN", "pins": ["U_MCU.EN", "R_EN_PU.2", "C_EN_RST.1", "SW_RST.1"], "power_domain": "3V3"},
+    {"name": "MCU_BOOT_GPIO0", "pins": ["U_MCU.GPIO0", "R_BOOT_PU.2", "C_BOOT_DEB.1", "SW_BOOT.1"], "power_domain": "3V3"},
+    {"name": "VBUS_USB", "pins": ["J_USBC.A4_B9", "J_USBC.B4_A9", "U_USB_ESD.VBUS"], "power_domain": "VBUS_5V"},
+    {"name": "USB_CC1", "pins": ["J_USBC.A5", "R_CC1.1"], "power_domain": "VBUS_5V"},
+    {"name": "USB_CC2", "pins": ["J_USBC.B5", "R_CC2.1"], "power_domain": "VBUS_5V"},
+    {"name": "USB_DP_EXT", "pins": ["J_USBC.A6", "J_USBC.B6", "U_USB_ESD.1", "U_USB_ESD.6", "R_USB_DP.1"], "power_domain": "VBUS_5V"},
+    {"name": "USB_DP_MCU", "pins": ["R_USB_DP.2", "U_MCU.GPIO20"], "power_domain": "3V3"},
+    {"name": "USB_DN_EXT", "pins": ["J_USBC.A7", "J_USBC.B7", "U_USB_ESD.3", "U_USB_ESD.4", "R_USB_DN.1"], "power_domain": "VBUS_5V"},
+    {"name": "USB_DN_MCU", "pins": ["R_USB_DN.2", "U_MCU.GPIO19"], "power_domain": "3V3"},
+    {
+      "name": "GND",
+      "pins": [
+        "U_MCU.1", "U_MCU.40", "U_MCU.EPAD",
+        "C_MCU_BULK.2", "C_MCU_10U.2", "C_MCU_100N_1.2", "C_MCU_100N_2.2",
+        "C_EN_RST.2", "SW_RST.2", "C_BOOT_DEB.2", "SW_BOOT.2",
+        "J_USBC.A1_B12", "J_USBC.B1_A12", "J_USBC.S1", "J_USBC.S2", "J_USBC.S3", "J_USBC.S4",
+        "R_CC1.2", "R_CC2.2", "U_USB_ESD.GND"
+      ],
+      "power_domain": "GND"
+    }
+  ],
+  "external_ports": [
+    {"port_name": "+3V3", "pin_ref": "U_MCU.3V3", "port_kind": "power", "power_domain": "3V3"},
+    {"port_name": "VBUS_USB", "pin_ref": "J_USBC.A4_B9", "port_kind": "power", "power_domain": "VBUS_5V"},
+    {"port_name": "GND", "pin_ref": "U_MCU.1", "port_kind": "gnd", "power_domain": "GND"}
+  ],
+  "parameters": {
+    "mcu_id": "esp32_s3_wroom_1_n16r8",
+    "antenna_keepout_mm": 15.0
+  }
+}

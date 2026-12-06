@@ -1,0 +1,36 @@
+[
+  {
+    "id": "lipo_2s_800mah_20c_xt30",
+    "model_name": "2S 800mAh 20C LiPo (XT30)",
+    "cells_s": 2,
+    "capacity_ah": 0.8,
+    "c_rate": 20.0,
+    "v_min": 6.6,
+    "v_nom": 7.4,
+    "v_max": 8.4,
+    "dims_mm": [55.0, 30.0, 15.0],
+    "connector": "XT30",
+    "mass_g": 46.0,
+    "procurement_ref": "BAT-2S-800-20C-XT30",
+    "datasheet_url": "https://www.gensace.de/tattu-800mah-7-4v-20c-2s1p-lipo-battery-pack-with-xt30-plug",
+    "datasheet_page": "p.1",
+    "datasheet_verified": true
+  },
+  {
+    "id": "lipo_2s_1000mah_25c_ph20",
+    "model_name": "2S 1000mAh 25C LiPo (PH2.0)",
+    "cells_s": 2,
+    "capacity_ah": 1.0,
+    "c_rate": 25.0,
+    "v_min": 6.6,
+    "v_nom": 7.4,
+    "v_max": 8.4,
+    "dims_mm": [58.0, 31.0, 16.5],
+    "connector": "PH2.0",
+    "mass_g": 56.0,
+    "procurement_ref": "BAT-2S-1000-25C-PH20",
+    "datasheet_url": "https://www.gensace.de/tattu-1000mah-7-4v-25c-2s1p-lipo-battery-pack",
+    "datasheet_page": "p.1",
+    "datasheet_verified": true
+  }
+]

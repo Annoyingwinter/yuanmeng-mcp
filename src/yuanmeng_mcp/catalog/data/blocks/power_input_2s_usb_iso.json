@@ -1,0 +1,59 @@
+{
+  "block_id": "power_input_2s_usb_iso",
+  "name": "2S LiPo Power Input, Reverse-Polarity/Switch, ADC1 Sense & USB Isolation",
+  "mandatory": true,
+  "source_reference": "AOS AO4407A High-Side Reverse-Polarity & Load Switch + Vishay SS34 Schottky ORing + ESP32-S3 ADC1 Divider Reference",
+  "datasheet_url": "https://www.aosmd.com/res/datasheets/AO4407A.pdf",
+  "datasheet_page": "pp. 1-4",
+  "datasheet_verified": true,
+  "verification_status": "vendor_ref_pending_ee_review",
+  "electrical_ratings": {
+    "v_bat_min_v": 6.6,
+    "v_bat_nom_v": 7.4,
+    "v_bat_max_v": 8.4,
+    "fuse_hold_a": 6.0,
+    "fuse_trip_a": 12.0,
+    "mosfet_id_cont_a": 12.0,
+    "diode_if_max_a": 3.0,
+    "v_adc_max_v": 2.686
+  },
+  "internal_components": [
+    {"local_ref": "J_BAT", "component_id": "conn_xt30pw_m", "role": "2S LiPo battery input connector", "datasheet_page": "p. 1"},
+    {"local_ref": "F_BAT", "component_id": "fuse_pptc_2920_6a", "role": "6A hold / 12A trip overcurrent PPTC fuse", "datasheet_page": "p. 2"},
+    {"local_ref": "Q_REV", "component_id": "aos_ao4407a", "role": "P-MOSFET reverse-polarity protection", "datasheet_page": "p. 1"},
+    {"local_ref": "R_REV_G", "component_id": "res_100k_0603", "role": "Reverse-polarity P-MOSFET gate pull-down", "datasheet_page": "p. 2"},
+    {"local_ref": "Q_PWR", "component_id": "aos_ao4407a", "role": "P-MOSFET high-side main power switch", "datasheet_page": "p. 1"},
+    {"local_ref": "R_PWR_PU", "component_id": "res_100k_0603", "role": "Power switch gate pull-up (default OFF)", "datasheet_page": "p. 2"},
+    {"local_ref": "SW_PWR", "component_id": "sw_slide_spdt_3p", "role": "Main power enable slide switch (pulls Q_PWR gate low)", "datasheet_page": "p. 1"},
+    {"local_ref": "D_BAT_LOGIC", "component_id": "diode_ss34_sma", "role": "Battery-to-logic ORing Schottky diode (blocks USB backfeed)", "datasheet_page": "p. 1"},
+    {"local_ref": "D_USB_ISO", "component_id": "diode_ss34_sma", "role": "USB-5V-to-logic ORing Schottky diode (blocks VBAT backfeed)", "datasheet_page": "p. 1"},
+    {"local_ref": "C_VIN_LOGIC", "component_id": "cap_10uf_0805", "role": "ORed VIN_LOGIC input decoupling capacitor", "datasheet_page": "p. 4"},
+    {"local_ref": "R_VBAT_TOP", "component_id": "res_100k_0603", "role": "Battery voltage divider upper resistor", "datasheet_page": "p. 2"},
+    {"local_ref": "R_VBAT_BOT", "component_id": "res_47k_0603", "role": "Battery voltage divider lower resistor (8.4V -> 2.69V)", "datasheet_page": "p. 2"},
+    {"local_ref": "C_VBAT_FILT", "component_id": "cap_100nf_0603", "role": "ADC1 battery sense RC filter capacitor", "datasheet_page": "p. 3"}
+  ],
+  "internal_nets": [
+    {"name": "VBAT_RAW", "pins": ["J_BAT.1", "F_BAT.1"], "power_domain": "VBAT"},
+    {"name": "VBAT_FUSED", "pins": ["F_BAT.2", "Q_REV.5", "Q_REV.6", "Q_REV.7", "Q_REV.8"], "power_domain": "VBAT"},
+    {"name": "Q_REV_GATE", "pins": ["Q_REV.4", "R_REV_G.1"], "power_domain": "VBAT"},
+    {"name": "VBAT_PROT", "pins": ["Q_REV.1", "Q_REV.2", "Q_REV.3", "Q_PWR.1", "Q_PWR.2", "Q_PWR.3", "R_PWR_PU.1"], "power_domain": "VBAT"},
+    {"name": "Q_PWR_GATE", "pins": ["Q_PWR.4", "R_PWR_PU.2", "SW_PWR.2"], "power_domain": "VBAT"},
+    {"name": "VBAT", "pins": ["Q_PWR.5", "Q_PWR.6", "Q_PWR.7", "Q_PWR.8", "D_BAT_LOGIC.2", "R_VBAT_TOP.1"], "power_domain": "VBAT"},
+    {"name": "VBUS_USB", "pins": ["D_USB_ISO.2"], "power_domain": "VBUS_5V"},
+    {"name": "VIN_LOGIC", "pins": ["D_BAT_LOGIC.1", "D_USB_ISO.1", "C_VIN_LOGIC.1"], "power_domain": "VIN_LOGIC"},
+    {"name": "VBAT_ADC", "pins": ["R_VBAT_TOP.2", "R_VBAT_BOT.1", "C_VBAT_FILT.1"], "power_domain": "3V3"},
+    {"name": "GND", "pins": ["J_BAT.2", "R_REV_G.2", "SW_PWR.1", "C_VIN_LOGIC.2", "R_VBAT_BOT.2", "C_VBAT_FILT.2"], "power_domain": "GND"}
+  ],
+  "external_ports": [
+    {"port_name": "VBAT", "pin_ref": "Q_PWR.5", "port_kind": "power", "power_domain": "VBAT"},
+    {"port_name": "VIN_LOGIC", "pin_ref": "D_BAT_LOGIC.1", "port_kind": "power", "power_domain": "VIN_LOGIC"},
+    {"port_name": "VBUS_USB", "pin_ref": "D_USB_ISO.2", "port_kind": "power", "power_domain": "VBUS_5V"},
+    {"port_name": "VBAT_ADC", "pin_ref": "R_VBAT_TOP.2", "port_kind": "signal", "required_capability": "ADC1", "power_domain": "3V3"},
+    {"port_name": "GND", "pin_ref": "J_BAT.2", "port_kind": "gnd", "power_domain": "GND"}
+  ],
+  "parameters": {
+    "battery_connector": "XT30",
+    "supported_battery_connectors": ["XT30", "PH2.0"],
+    "divider_ratio": 0.3197
+  }
+}

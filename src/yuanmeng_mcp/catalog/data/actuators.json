@@ -1,0 +1,94 @@
+[
+  {
+    "id": "sg90",
+    "model_name": "SG90",
+    "voltage_range_v": [4.8, 6.0],
+    "torque_kg_cm_by_v": {
+      "4.8": 1.8,
+      "5.0": 1.8
+    },
+    "idle_ma": 10.0,
+    "run_ma": 200.0,
+    "stall_ma_by_v": {
+      "4.8": 600.0,
+      "5.0": 650.0
+    },
+    "mass_g": 9.0,
+    "body_dims_mm": [22.2, 11.8, 31.0],
+    "mounting_ear_spec": {
+      "ear_length_mm": 32.2,
+      "hole_spacing_mm": 27.5,
+      "hole_diameter_mm": 2.0,
+      "ear_thickness_mm": 2.5
+    },
+    "horn_axis_offset_mm": 6.0,
+    "connector_type": "JR_3pin",
+    "cable_length_mm": 250.0,
+    "procurement_ref": "TP-SG90-9G",
+    "datasheet_url": "https://www.towerpro.com.tw/product/sg90-7/",
+    "datasheet_page": "p.1",
+    "datasheet_verified": true
+  },
+  {
+    "id": "mg90s",
+    "model_name": "MG90S",
+    "voltage_range_v": [4.8, 6.0],
+    "torque_kg_cm_by_v": {
+      "4.8": 1.8,
+      "5.0": 2.0,
+      "6.0": 2.2
+    },
+    "idle_ma": 10.0,
+    "run_ma": 220.0,
+    "stall_ma_by_v": {
+      "4.8": 700.0,
+      "5.0": 750.0,
+      "6.0": 900.0
+    },
+    "mass_g": 13.4,
+    "body_dims_mm": [22.8, 12.2, 28.5],
+    "mounting_ear_spec": {
+      "ear_length_mm": 32.2,
+      "hole_spacing_mm": 27.5,
+      "hole_diameter_mm": 2.0,
+      "ear_thickness_mm": 2.5
+    },
+    "horn_axis_offset_mm": 6.0,
+    "connector_type": "JR_3pin",
+    "cable_length_mm": 250.0,
+    "procurement_ref": "TP-MG90S-MG",
+    "datasheet_url": "https://www.towerpro.com.tw/product/mg90s-3/",
+    "datasheet_page": "p.1",
+    "datasheet_verified": true
+  },
+  {
+    "id": "mg92b",
+    "model_name": "MG92B",
+    "voltage_range_v": [5.0, 6.6],
+    "torque_kg_cm_by_v": {
+      "5.0": 3.1,
+      "6.0": 3.5
+    },
+    "idle_ma": 15.0,
+    "run_ma": 250.0,
+    "stall_ma_by_v": {
+      "5.0": 850.0,
+      "6.0": 1000.0
+    },
+    "mass_g": 13.8,
+    "body_dims_mm": [22.8, 12.0, 31.0],
+    "mounting_ear_spec": {
+      "ear_length_mm": 32.2,
+      "hole_spacing_mm": 27.5,
+      "hole_diameter_mm": 2.0,
+      "ear_thickness_mm": 2.5
+    },
+    "horn_axis_offset_mm": 6.0,
+    "connector_type": "JR_3pin",
+    "cable_length_mm": 250.0,
+    "procurement_ref": "TP-MG92B-DIG",
+    "datasheet_url": "https://www.towerpro.com.tw/product/mg92b/",
+    "datasheet_page": "p.1",
+    "datasheet_verified": true
+  }
+]

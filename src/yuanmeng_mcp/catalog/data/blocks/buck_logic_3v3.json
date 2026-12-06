@@ -1,0 +1,51 @@
+{
+  "block_id": "buck_logic_3v3",
+  "name": "Clean 3.3V/2A Synchronous Logic Buck Converter (TPS562201)",
+  "mandatory": true,
+  "source_reference": "TI TPS562201DDCR 3.3V/2A Typical Application Circuit (SLVSD91)",
+  "datasheet_url": "https://www.ti.com/lit/ds/symlink/tps562201.pdf",
+  "datasheet_page": "pp. 3, 5, 11",
+  "datasheet_verified": true,
+  "verification_status": "vendor_ref_pending_ee_review",
+  "electrical_ratings": {
+    "v_in_min_v": 4.5,
+    "v_in_max_v": 17.0,
+    "v_out_v": 3.3,
+    "i_cont_a": 2.0,
+    "ocp_min_a": 2.5,
+    "duty_max": 0.80,
+    "efficiency": 0.86,
+    "v_ref_v": 0.765
+  },
+  "internal_components": [
+    {"local_ref": "U_BUCK_3V3", "component_id": "ti_tps562201ddcr", "role": "3.3V 2A synchronous buck regulator", "datasheet_page": "p. 3, 11"},
+    {"local_ref": "C_IN_3V3", "component_id": "cap_10uf_0805", "role": "Logic buck input decoupling capacitor", "datasheet_page": "p. 11"},
+    {"local_ref": "R_EN_3V3", "component_id": "res_100k_0603", "role": "Logic buck EN pull-up to VIN_LOGIC", "datasheet_page": "p. 11"},
+    {"local_ref": "C_BST_3V3", "component_id": "cap_100nf_0603", "role": "Logic buck bootstrap capacitor", "datasheet_page": "p. 11"},
+    {"local_ref": "L_3V3", "component_id": "ind_3u3_3a_smd", "role": "Logic buck 3.3uH power inductor", "datasheet_page": "p. 11"},
+    {"local_ref": "R_FB_TOP_3V3", "component_id": "res_33k2_0603", "role": "Logic buck feedback top resistor (3.305V)", "datasheet_page": "p. 11"},
+    {"local_ref": "R_FB_BOT_3V3", "component_id": "res_10k_0603", "role": "Logic buck feedback bottom resistor", "datasheet_page": "p. 11"},
+    {"local_ref": "C_OUT_3V3_1", "component_id": "cap_22uf_0805", "role": "Logic buck output MLCC 1", "datasheet_page": "p. 11"},
+    {"local_ref": "C_OUT_3V3_2", "component_id": "cap_22uf_0805", "role": "Logic buck output MLCC 2", "datasheet_page": "p. 11"},
+    {"local_ref": "R_PWR_LED", "component_id": "res_1k_0603", "role": "3.3V power indicator LED current-limit resistor", "datasheet_page": "p. 2"},
+    {"local_ref": "LED_PWR_3V3", "component_id": "led_green_0603", "role": "3.3V power-good indicator LED", "datasheet_page": "p. 1"}
+  ],
+  "internal_nets": [
+    {"name": "VIN_LOGIC", "pins": ["U_BUCK_3V3.VIN", "C_IN_3V3.1", "R_EN_3V3.1"], "power_domain": "VIN_LOGIC"},
+    {"name": "BUCK_3V3_EN", "pins": ["U_BUCK_3V3.EN", "R_EN_3V3.2"], "power_domain": "VIN_LOGIC"},
+    {"name": "BUCK_3V3_SW", "pins": ["U_BUCK_3V3.SW", "C_BST_3V3.1", "L_3V3.1"], "power_domain": "3V3"},
+    {"name": "BUCK_3V3_VBST", "pins": ["U_BUCK_3V3.VBST", "C_BST_3V3.2"], "power_domain": "3V3"},
+    {"name": "BUCK_3V3_VFB", "pins": ["U_BUCK_3V3.VFB", "R_FB_TOP_3V3.2", "R_FB_BOT_3V3.1"], "power_domain": "3V3"},
+    {"name": "+3V3", "pins": ["L_3V3.2", "R_FB_TOP_3V3.1", "C_OUT_3V3_1.1", "C_OUT_3V3_2.1", "R_PWR_LED.1"], "power_domain": "3V3"},
+    {"name": "PWR_LED_ANODE", "pins": ["R_PWR_LED.2", "LED_PWR_3V3.2"], "power_domain": "3V3"},
+    {"name": "GND", "pins": ["U_BUCK_3V3.GND", "C_IN_3V3.2", "R_FB_BOT_3V3.2", "C_OUT_3V3_1.2", "C_OUT_3V3_2.2", "LED_PWR_3V3.1"], "power_domain": "GND"}
+  ],
+  "external_ports": [
+    {"port_name": "VIN_LOGIC", "pin_ref": "U_BUCK_3V3.VIN", "port_kind": "power", "power_domain": "VIN_LOGIC"},
+    {"port_name": "+3V3", "pin_ref": "L_3V3.2", "port_kind": "power", "power_domain": "3V3"},
+    {"port_name": "GND", "pin_ref": "U_BUCK_3V3.GND", "port_kind": "gnd", "power_domain": "GND"}
+  ],
+  "parameters": {
+    "v_out_nominal_v": 3.3
+  }
+}
