@@ -1,0 +1,36 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "yuanmeng-mcp"
+version = "0.1.0"
+description = "MCP server for 4-legged servo desktop pet electro-mechanical design"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "pydantic>=2.9",
+    "mcp>=1.2",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.0",
+]
+
+[project.scripts]
+yuanmeng-mcp = "yuanmeng_mcp.server:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/yuanmeng_mcp"]
+
+[tool.hatch.build.targets.sdist]
+exclude = ["tests/elk_ci/node_modules", "参考代码", ".superpowers", ".worktrees", "projects"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
