@@ -1,0 +1,25 @@
+# Internal research, handoff & review notes (local only, never commit)
+AI硬件设计平台竞品调研.md
+交接文档-AI硬件设计原型.md
+AI硬件设计平台原型评审意见_Gemini.md
+设计文档评审意见_Claude.md
+
+# External reference repositories (never commit)
+参考代码/
+
+# Superpowers scratch & worktrees
+.superpowers/
+.worktrees/
+
+# Python / uv
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+dist/
+build/
+.pytest_cache/
+
+# Generated user projects & dev-only Node CI deps
+projects/
+tests/elk_ci/node_modules/
