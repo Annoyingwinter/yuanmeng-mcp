@@ -1,0 +1,8 @@
+{
+  "name": "yuanmeng-elk-ci",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "elkjs": "^0.9.3"
+  }
+}

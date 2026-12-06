@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import csv
 import json
+import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -453,3 +455,64 @@ def test_i2c_shared_bus_allows_distinct_addresses_and_blocks_address_collision(
         act,
     )
     assert any(d.code == "I2C_ADDRESS_CONFLICT" and d.severity == "error" for d in diags_addr)
+
+
+def test_dev_elkjs_layout_zero_overlap_and_zero_dropped_nets(
+    tmp_path: Path, catalog: CatalogRepository
+) -> None:
+    """Dev-only Node 22+ elkjs CI check: zero AABB overlaps and zero dropped nets."""
+    node_bin = shutil.which("node")
+    assert node_bin is not None, "Node.js 22+ runtime is required for dev elkjs CI test"
+
+    kin = _make_kinematics(catalog)
+    art_dir = tmp_path / "circuit"
+    res = compose_circuit(
+        CircuitComposeInput(block_ids=MANDATORY_BLOCKS),
+        kin,
+        catalog,
+        art_dir,
+    )
+    assert res.errors == []
+    assert res.circuit is not None
+
+    repo_root = Path(__file__).resolve().parents[1]
+    script_path = repo_root / "tests" / "elk_ci" / "verify_schematic_graph.mjs"
+    graph_path = art_dir / "schematic_graph.json"
+    netlist_path = art_dir / "netlist.json"
+
+    proc = subprocess.run(
+        [node_bin, str(script_path), str(graph_path), str(netlist_path)],
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert proc.returncode == 0, f"elkjs verify failed:\nSTDOUT: {proc.stdout}\nSTDERR: {proc.stderr}"
+    assert "OK: 0 overlaps, 0 dropped nets" in proc.stdout
+
+    # Negative test: strip one net from schematic_graph.json and confirm exit != 0
+    graph_data = json.loads(graph_path.read_text(encoding="utf-8"))
+    netlist_data = json.loads(netlist_path.read_text(encoding="utf-8"))
+    dropped_net = netlist_data["nets"][0]["name"]
+    for blk in graph_data["blocks"]:
+        blk["edges"] = [e for e in blk["edges"] if e["net"] != dropped_net]
+        blk["net_labels"] = [lbl for lbl in blk["net_labels"] if lbl["net"] != dropped_net]
+
+    mutated_graph_path = tmp_path / "schematic_graph_dropped.json"
+    mutated_graph_path.write_text(
+        json.dumps(graph_data, ensure_ascii=False, indent=2),
+        encoding="utf-8",
+    )
+
+    neg_proc = subprocess.run(
+        [node_bin, str(script_path), str(mutated_graph_path), str(netlist_path)],
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert neg_proc.returncode != 0, "Expected non-zero exit when a net is dropped"
+    assert dropped_net in neg_proc.stderr
+
