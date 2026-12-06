@@ -181,10 +181,9 @@ def _derive_body_envelope(
     clearance_mm = 2.0
     # Leave shell wall + servo ear/pocket & connector overhang margin along X and Y.
     pcb_cavity_x = outer_length_mm - 2.0 * (wall_mm + clearance_mm) - 12.0
-    raw_cavity_y = inp.hip_spacing_y_mm - actuator.body_dims_mm[1] - 2.0 * clearance_mm
-    pcb_cavity_y = min(
-        max(32.0, raw_cavity_y),
-        max(0.0, outer_width_mm - 2.0 * wall_mm),
+    pcb_cavity_y = max(
+        32.0,
+        inp.hip_spacing_y_mm - actuator.body_dims_mm[1] - 2.0 * clearance_mm,
     )
 
     min_height_mm = max(

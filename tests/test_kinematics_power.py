@@ -194,6 +194,7 @@ def test_power_tree_validator_enforces_all_five_hard_rules(
         "+5V_SERVO_L": [
             "U_BUCK_L",
             "R_FB_TOP_L",
+            "R5",
             "C_OUT_SOLID_L",
             "L_SERVO_L",
             "FB_L",
@@ -248,6 +249,7 @@ def test_power_tree_validator_enforces_all_five_hard_rules(
 
     # Rule 4: dirty servo rail isolation
     for bad_ref in (
+        "U_ESP32",
         "U_ESP32S3",
         "U_PCA9685",
         "U_MAX98357A",
@@ -336,3 +338,21 @@ def test_joint_limits_com_and_battery_envelope_diagnostics(
     assert "JOINT_LIMIT_EXCEEDED" in codes
     assert "COM_OUTSIDE_SUPPORT" in codes
     assert "BATTERY_ENVELOPE_TOO_LARGE" in codes
+
+
+def test_narrow_envelope_emits_body_envelope_insufficient(
+    catalog: CatalogRepository,
+) -> None:
+    inp = KinematicsInput(
+        spec=_base_spec(length_mm=120.0, width_mm=20.0),
+        actuator_id="mg92b",
+        battery_id="lipo_2s_800mah_20c_xt30",
+        hip_spacing_x_mm=100.0,
+        hip_spacing_y_mm=10.0,  # outer_width_mm = 28.0 <= pcb_cavity_y = 32.0
+        thigh_length_mm=45.0,
+        shin_length_mm=48.0,
+    )
+    res = solve_kinematics_and_power(inp, catalog)
+    assert res.body_envelope.outer_width_mm == pytest.approx(28.0)
+    assert res.body_envelope.pcb_cavity_max_mm[1] == pytest.approx(32.0)
+    assert "BODY_ENVELOPE_INSUFFICIENT" in {e.code for e in res.errors}

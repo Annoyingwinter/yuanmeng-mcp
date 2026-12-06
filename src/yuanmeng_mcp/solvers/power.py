@@ -28,7 +28,10 @@ _FORBIDDEN_SERVO_RAIL_TOKENS: tuple[str, ...] = (
 
 _ALLOWED_SERVO_RAIL_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"^U_BUCK(?:\d|_|$)"),
-    re.compile(r"^R_FB(?:\d|_|$)"),
+    # Passive/feedback resistors (e.g. buck_servo_dual_5v R_FB_TOP_L/R and
+    # Task 4 global expanded R1..Rn) are allowed on +5V_SERVO*, whereas all
+    # non-buck ICs (U_*) and MCU/camera/audio/IMU loads remain forbidden.
+    re.compile(r"^R(?:\d|_|$)"),
     re.compile(r"^C(?:\d|_|$)"),
     re.compile(r"^L(?:\d|_|$)"),
     re.compile(r"^(?:FB|F)(?:\d|_|$)"),
