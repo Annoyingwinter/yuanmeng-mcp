@@ -6,6 +6,8 @@ import argparse
 from pathlib import Path
 from typing import Any
 
+from pydantic import ValidationError
+
 try:
     from mcp.server.mcpserver import MCPServer
 except ImportError:  # pragma: no cover - fallback for mcp<2
@@ -39,6 +41,76 @@ def _invalid_project_id_diag(exc: ValueError) -> dict[str, Any]:
             "starting with alphanumeric."
         ),
     ).model_dump(mode="json")
+
+
+def _validation_error_diags(exc: ValidationError) -> list[dict[str, Any]]:
+    diags: list[dict[str, Any]] = []
+    for err in exc.errors():
+        loc = ".".join(str(part) for part in err.get("loc", ())) or None
+        diags.append(
+            DiagnosticItem(
+                code="INVALID_INPUT",
+                severity="error",
+                field=loc,
+                message=str(err.get("msg", "Invalid input")),
+                suggestion="Check parameter types and values against the tool schema.",
+            ).model_dump(mode="json")
+        )
+    if not diags:
+        diags.append(
+            DiagnosticItem(
+                code="INVALID_INPUT",
+                severity="error",
+                message=str(exc),
+                suggestion="Check parameter types and values against the tool schema.",
+            ).model_dump(mode="json")
+        )
+    return diags
+
+
+def _kinematics_error_response(
+    project_id: str,
+    errors: list[dict[str, Any]],
+    *,
+    revision: int = 0,
+    staled_downstream: list[str] | None = None,
+) -> dict[str, Any]:
+    return {
+        "project_id": project_id,
+        "status": "failed",
+        "revision": revision,
+        "staled_downstream": list(staled_downstream or []),
+        "body_envelope": None,
+        "estimated_mass_g": None,
+        "max_lever_arm_mm": None,
+        "required_torque_kg_cm": None,
+        "actuator_torque_kg_cm": None,
+        "power_budget": None,
+        "errors": errors,
+        "warnings": [],
+    }
+
+
+def _circuit_error_response(
+    project_id: str,
+    errors: list[dict[str, Any]],
+    *,
+    revision: int = 0,
+    staled_downstream: list[str] | None = None,
+) -> dict[str, Any]:
+    return {
+        "project_id": project_id,
+        "status": "failed",
+        "revision": revision,
+        "staled_downstream": list(staled_downstream or []),
+        "bom_count": 0,
+        "passive_count": 0,
+        "net_count": 0,
+        "verification_banner": "",
+        "artifact_paths": {},
+        "errors": errors,
+        "warnings": [],
+    }
 
 
 class YuanmengService:
@@ -101,44 +173,34 @@ class YuanmengService:
         try:
             valid_id = self.store.validate_project_id(project_id)
         except ValueError as exc:
-            return {
-                "project_id": project_id,
-                "status": "failed",
-                "revision": 0,
-                "staled_downstream": [],
-                "body_envelope": None,
-                "estimated_mass_g": None,
-                "max_lever_arm_mm": None,
-                "required_torque_kg_cm": None,
-                "actuator_torque_kg_cm": None,
-                "power_budget": None,
-                "errors": [_invalid_project_id_diag(exc)],
-                "warnings": [],
-            }
+            return _kinematics_error_response(project_id, [_invalid_project_id_diag(exc)])
+
+        try:
+            spec = RobotSpecInput(
+                name=name,
+                target_length_mm=target_length_mm,
+                target_width_mm=target_width_mm,
+                budget_cny=budget_cny,
+                optional_features=optional_features if optional_features is not None else [],
+            )
+            kin_input = KinematicsInput(
+                spec=spec,
+                actuator_id=actuator_id,
+                battery_id=battery_id,
+                hip_spacing_x_mm=hip_spacing_x_mm,
+                hip_spacing_y_mm=hip_spacing_y_mm,
+                thigh_length_mm=thigh_length_mm,
+                shin_length_mm=shin_length_mm,
+                joint_limits_deg=joint_limits_deg,
+                poses_deg=poses_deg,
+            )
+        except ValidationError as exc:
+            return _kinematics_error_response(valid_id, _validation_error_diags(exc))
 
         state = self.store.load_or_create(valid_id)
-        spec = RobotSpecInput(
-            name=name,
-            target_length_mm=target_length_mm,
-            target_width_mm=target_width_mm,
-            budget_cny=budget_cny,
-            optional_features=list(optional_features or []),
-        )
         spec_digest = self.store.compute_digest(spec)
         staled_from_spec = self.store.save_stage(
             state, "spec", spec, spec_digest, [], []
-        )
-
-        kin_input = KinematicsInput(
-            spec=spec,
-            actuator_id=actuator_id,
-            battery_id=battery_id,
-            hip_spacing_x_mm=hip_spacing_x_mm,
-            hip_spacing_y_mm=hip_spacing_y_mm,
-            thigh_length_mm=thigh_length_mm,
-            shin_length_mm=shin_length_mm,
-            joint_limits_deg=joint_limits_deg,
-            poses_deg=poses_deg,
         )
         kin_digest = self.store.compute_digest(kin_input)
 
@@ -162,20 +224,12 @@ class YuanmengService:
                 if s != "kinematics_power"
             ]
             env = state.stages["kinematics_power"]
-            return {
-                "project_id": valid_id,
-                "status": env.status,
-                "revision": env.revision,
-                "staled_downstream": staled,
-                "body_envelope": None,
-                "estimated_mass_g": None,
-                "max_lever_arm_mm": None,
-                "required_torque_kg_cm": None,
-                "actuator_torque_kg_cm": None,
-                "power_budget": None,
-                "errors": [err.model_dump(mode="json")],
-                "warnings": [],
-            }
+            return _kinematics_error_response(
+                valid_id,
+                [err.model_dump(mode="json")],
+                revision=env.revision,
+                staled_downstream=staled,
+            )
 
         staled_from_kin = self.store.save_stage(
             state,
@@ -218,19 +272,16 @@ class YuanmengService:
         try:
             valid_id = self.store.validate_project_id(project_id)
         except ValueError as exc:
-            return {
-                "project_id": project_id,
-                "status": "failed",
-                "revision": 0,
-                "staled_downstream": [],
-                "bom_count": 0,
-                "passive_count": 0,
-                "net_count": 0,
-                "verification_banner": "",
-                "artifact_paths": {},
-                "errors": [_invalid_project_id_diag(exc)],
-                "warnings": [],
-            }
+            return _circuit_error_response(project_id, [_invalid_project_id_diag(exc)])
+
+        try:
+            inp = CircuitComposeInput(
+                block_ids=block_ids,
+                block_params=block_params if block_params is not None else {},
+                signal_overrides=signal_overrides if signal_overrides is not None else {},
+            )
+        except ValidationError as exc:
+            return _circuit_error_response(valid_id, _validation_error_diags(exc))
 
         state = self.store.load_or_create(valid_id)
         kin_env = state.stages["kinematics_power"]
@@ -238,11 +289,6 @@ class YuanmengService:
         if kin_env.status == "valid" and kin_env.data is not None:
             kinematics = KinematicsPowerResult.model_validate(kin_env.data)
 
-        inp = CircuitComposeInput(
-            block_ids=list(block_ids),
-            block_params=dict(block_params or {}),
-            signal_overrides=dict(signal_overrides or {}),
-        )
         artifact_dir = self.store.project_dir(valid_id) / "artifacts" / "circuit"
         result = compose_circuit(inp, kinematics, self.catalog, artifact_dir)
 

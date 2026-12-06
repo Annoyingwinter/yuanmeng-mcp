@@ -329,3 +329,84 @@ def test_mcp_stdio_subprocess_emits_only_valid_jsonrpc_on_stdout(
         assert msg.get("jsonrpc") == "2.0"
 
     assert len(collected_lines) >= 3
+
+
+def test_malformed_inputs_return_invalid_input_without_mutating_valid_state(
+    tmp_path: Path,
+) -> None:
+    """Pydantic ValidationError in kinematics/circuit must return INVALID_INPUT without mutating or staling valid stages."""
+    svc = YuanmengService(tmp_path)
+    project_id = "valid_state_guard"
+
+    kin_ok = svc.kinematics_and_power_solve(
+        project_id=project_id,
+        name="yuanmeng_pet",
+        target_length_mm=120.0,
+        target_width_mm=70.0,
+        actuator_id="mg90s",
+        battery_id="lipo_2s_800mah_20c_xt30",
+        hip_spacing_x_mm=100.0,
+        hip_spacing_y_mm=60.0,
+        thigh_length_mm=45.0,
+        shin_length_mm=48.0,
+    )
+    assert kin_ok["status"] == "valid"
+
+    circ_ok = svc.circuit_compose(
+        project_id=project_id,
+        block_ids=MANDATORY_BLOCKS,
+    )
+    assert circ_ok["status"] == "valid"
+
+    baseline_status = svc.project_status(project_id=project_id)
+
+    # 1. Malformed nested KinematicsInput field (joint_limits_deg wrong tuple arity / type)
+    bad_kin = svc.kinematics_and_power_solve(
+        project_id=project_id,
+        name="yuanmeng_pet",
+        target_length_mm=120.0,
+        target_width_mm=70.0,
+        actuator_id="mg90s",
+        battery_id="lipo_2s_800mah_20c_xt30",
+        hip_spacing_x_mm=100.0,
+        hip_spacing_y_mm=60.0,
+        thigh_length_mm=45.0,
+        shin_length_mm=48.0,
+        joint_limits_deg={"fl_hip_joint": ("not_a_float", 45.0)},  # type: ignore[dict-item]
+    )
+    assert bad_kin["status"] == "failed"
+    assert bad_kin["revision"] == 0
+    assert bad_kin["staled_downstream"] == []
+    assert any(err["code"] == "INVALID_INPUT" for err in bad_kin["errors"])
+
+    # 2. Malformed RobotSpecInput field (optional_features non-list)
+    bad_spec = svc.kinematics_and_power_solve(
+        project_id=project_id,
+        name="yuanmeng_pet",
+        target_length_mm=120.0,
+        target_width_mm=70.0,
+        actuator_id="mg90s",
+        battery_id="lipo_2s_800mah_20c_xt30",
+        hip_spacing_x_mm=100.0,
+        hip_spacing_y_mm=60.0,
+        thigh_length_mm=45.0,
+        shin_length_mm=48.0,
+        optional_features=123,  # type: ignore[arg-type]
+    )
+    assert bad_spec["status"] == "failed"
+    assert any(err["code"] == "INVALID_INPUT" for err in bad_spec["errors"])
+
+    # 3. Malformed CircuitComposeInput field (signal_overrides non-dict)
+    bad_circ = svc.circuit_compose(
+        project_id=project_id,
+        block_ids=MANDATORY_BLOCKS,
+        signal_overrides=["not", "a", "dict"],  # type: ignore[arg-type]
+    )
+    assert bad_circ["status"] == "failed"
+    assert bad_circ["revision"] == 0
+    assert any(err["code"] == "INVALID_INPUT" for err in bad_circ["errors"])
+
+    # Verify previously valid stages and revisions were neither mutated nor staled
+    after_status = svc.project_status(project_id=project_id)
+    assert after_status == baseline_status
+
