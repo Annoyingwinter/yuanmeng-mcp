@@ -86,3 +86,28 @@ def test_license_file_is_verbatim_kicad_license() -> None:
 def test_unknown_footprint_ref_raises_keyerror(catalog: CatalogRepository) -> None:
     with pytest.raises(KeyError):
         catalog.get_footprint("Nope:Nothing")
+
+
+def test_keepout_zones_and_occupancy(catalog: CatalogRepository) -> None:
+    esp = catalog.get_footprint("RF_Module:ESP32-S3-WROOM-1")
+    assert len(esp.keepout_zones_mm) == 1
+    assert esp.keepout_zones_mm[0] == pytest.approx((-24.0, -27.75, 24.0, -6.75), abs=1e-6)
+    # Courtyard minus keepout region, extended by F.Fab (antenna end) and pads.
+    assert esp.occupancy_bbox_mm == pytest.approx((-9.75, -12.75, 9.75, 13.45), abs=1e-6)
+    r = catalog.get_footprint("Resistor_SMD:R_0603_1608Metric")
+    assert r.keepout_zones_mm == []
+    assert r.occupancy_bbox_mm == r.courtyard_bbox_mm
+
+
+def test_fp_poly_courtyard_includes_arc_extremes() -> None:
+    from yuanmeng_mcp.kicad.footprint import parse_footprint
+
+    text = (
+        '(footprint "T" (layer "F.Cu")'
+        ' (fp_poly (pts (xy -1 0) (arc (start -1 0) (mid 0 -1) (end 1 0)) (xy 1 0) (xy 1 2) (xy -1 2))'
+        ' (layer "F.CrtYd"))'
+        ' (pad "1" smd rect (at 0 1) (size 0.5 0.5) (layers "F.Cu")))'
+    )
+    fp = parse_footprint("T:T", text)
+    assert fp.courtyard_bbox_mm == pytest.approx((-1.0, -1.0, 1.0, 2.0))
+    assert fp.keepout_zones_mm == []

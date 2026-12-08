@@ -123,6 +123,10 @@ class FootprintGeometry(BaseModel):
     named_pad_numbers: frozenset[str]
     sha256: str
     source_text: str
+    keepout_zones_mm: list[tuple[float, float, float, float]] = Field(default_factory=list)
+    """Local bbox of each footprint keepout zone polygon (e.g. the ESP32 antenna clearance)."""
+    occupancy_bbox_mm: tuple[float, float, float, float] | None = None
+    """Local bbox of the physical body (courtyard minus keepout regions); ``None`` = courtyard bbox."""
 
 
 class McuPinRule(BaseModel):
