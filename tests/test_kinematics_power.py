@@ -24,11 +24,6 @@ from yuanmeng_mcp.solvers.power import (
 )
 
 
-@pytest.fixture(scope="module")
-def catalog() -> CatalogRepository:
-    return CatalogRepository.load_default()
-
-
 def _base_spec(length_mm: float = 120.0, width_mm: float = 70.0) -> RobotSpecInput:
     return RobotSpecInput(
         name="yuanmeng_v1",

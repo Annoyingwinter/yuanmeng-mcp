@@ -9,6 +9,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from conftest import MANDATORY_BLOCKS
 
 from yuanmeng_mcp.catalog.loader import CatalogRepository
 from yuanmeng_mcp.models.catalog import BlockExternalPort, BlockInternalNet, SubcircuitBlockSpec
@@ -16,19 +17,6 @@ from yuanmeng_mcp.models.project import DiagnosticItem, RobotSpecInput
 from yuanmeng_mcp.solvers.circuit import CircuitComposeInput, compose_circuit
 from yuanmeng_mcp.solvers.erc import run_erc
 from yuanmeng_mcp.solvers.kinematics import KinematicsInput, solve_kinematics_and_power
-
-MANDATORY_BLOCKS = [
-    "power_input_2s_usb_iso",
-    "buck_servo_dual_5v",
-    "buck_logic_3v3",
-    "mcu_esp32s3_wroom_core",
-    "servo_pca9685_8ch_split",
-]
-
-
-@pytest.fixture(scope="module")
-def catalog() -> CatalogRepository:
-    return CatalogRepository.load_default()
 
 
 def _make_kinematics(catalog: CatalogRepository):

@@ -2,15 +2,18 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from importlib import resources
 from importlib.resources.abc import Traversable
 from typing import Any, Literal
 
+from yuanmeng_mcp.kicad.footprint import parse_footprint
 from yuanmeng_mcp.models.catalog import (
     ActuatorSpec,
     BatterySpec,
     ComponentSpec,
+    FootprintGeometry,
     McuPinTable,
     SubcircuitBlockSpec,
 )
@@ -91,6 +94,8 @@ class CatalogRepository:
         self._blocks = dict(blocks)
         self._mcu_pin_tables = dict(mcu_pin_tables)
         self._templates = list(templates if templates is not None else _DEFAULT_TEMPLATES)
+        self._footprint_cache: dict[str, FootprintGeometry] = {}
+        self._manifest_cache: dict[str, Any] | None = None
 
     @classmethod
     def load_default(cls) -> CatalogRepository:
@@ -178,6 +183,34 @@ class CatalogRepository:
             if needle in json.dumps(item, ensure_ascii=False).lower()
         ]
 
+    def list_components(self) -> list[ComponentSpec]:
+        """Return all catalog components in definition order."""
+        return list(self._components.values())
+
+    def _footprint_root(self) -> Traversable:
+        return resources.files("yuanmeng_mcp.catalog").joinpath("data", "kicad_footprints")
+
+    def _manifest(self) -> dict[str, Any]:
+        if self._manifest_cache is None:
+            self._manifest_cache = _read_json_resource(
+                self._footprint_root().joinpath("MANIFEST.json")
+            )
+        return self._manifest_cache
+
+    def get_footprint(self, ref: str) -> FootprintGeometry:
+        """Return parsed vendored KiCad footprint geometry for ``Lib:Name`` or raise ``KeyError``."""
+        cached = self._footprint_cache.get(ref)
+        if cached is not None:
+            return cached
+        entry = self._manifest()["footprints"].get(ref)
+        if entry is None:
+            raise KeyError(f"Unknown footprint ref: {ref!r}")
+        raw = self._footprint_root().joinpath(entry["path"]).read_bytes()
+        geometry = parse_footprint(ref, raw.decode("utf-8"))
+        geometry = geometry.model_copy(update={"sha256": hashlib.sha256(raw).hexdigest()})
+        self._footprint_cache[ref] = geometry
+        return geometry
+
     def get_actuator(self, actuator_id: str) -> ActuatorSpec:
         """Return an ``ActuatorSpec`` by ID or raise ``KeyError``."""
         try:
@@ -249,6 +282,7 @@ class CatalogRepository:
                     f"Component {comp.id!r} pin count ({len(comp.pins)}) != "
                     f"footprint_pad_count ({comp.footprint_pad_count})"
                 )
+            issues.extend(self._validate_component_footprint(comp))
             seen_nums: set[str] = set()
             for pin in comp.pins:
                 if not pin.pin_num.strip():
@@ -262,6 +296,44 @@ class CatalogRepository:
                     issues.append(
                         f"Component {comp.id!r} pad {pin.pin_num!r} missing pin_name"
                     )
+        return issues
+
+    def _validate_component_footprint(self, comp: ComponentSpec) -> list[str]:
+        issues: list[str] = []
+        entry = self._manifest()["footprints"].get(comp.kicad_footprint_ref)
+        if entry is None:
+            return [
+                f"Component {comp.id!r} footprint {comp.kicad_footprint_ref!r} "
+                "is not listed in the vendored footprint manifest"
+            ]
+        try:
+            fp = self.get_footprint(comp.kicad_footprint_ref)
+        except (OSError, ValueError) as exc:
+            return [f"Component {comp.id!r} footprint {comp.kicad_footprint_ref!r} unreadable: {exc}"]
+        if fp.sha256 != entry["sha256"]:
+            issues.append(
+                f"Component {comp.id!r} footprint {comp.kicad_footprint_ref!r} "
+                "file hash does not match manifest"
+            )
+        pin_nums = {p.pin_num for p in comp.pins}
+        if fp.named_pad_numbers != pin_nums:
+            issues.append(
+                f"Component {comp.id!r} pin numbers differ from footprint pads: "
+                f"missing in catalog {sorted(fp.named_pad_numbers - pin_nums)}, "
+                f"extra in catalog {sorted(pin_nums - fp.named_pad_numbers)}"
+            )
+        if len(fp.named_pad_numbers) != comp.footprint_pad_count:
+            issues.append(
+                f"Component {comp.id!r} footprint_pad_count ({comp.footprint_pad_count}) != "
+                f"footprint named pads ({len(fp.named_pad_numbers)})"
+            )
+        xmin, ymin, xmax, ymax = fp.courtyard_bbox_mm
+        w, h = xmax - xmin, ymax - ymin
+        if abs(comp.courtyard_mm[0] - w) > 0.05 or abs(comp.courtyard_mm[1] - h) > 0.05:
+            issues.append(
+                f"Component {comp.id!r} courtyard_mm ({comp.courtyard_mm[0]}, {comp.courtyard_mm[1]}) "
+                f"differs from footprint F.CrtYd size ({w:.2f}, {h:.2f})"
+            )
         return issues
 
     def _validate_blocks(self) -> list[str]:

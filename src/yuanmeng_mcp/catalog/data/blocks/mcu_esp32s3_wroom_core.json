@@ -43,7 +43,7 @@
     },
     {"name": "MCU_EN", "pins": ["U_MCU.EN", "R_EN_PU.2", "C_EN_RST.1", "SW_RST.1"], "power_domain": "3V3"},
     {"name": "MCU_BOOT_GPIO0", "pins": ["U_MCU.GPIO0", "R_BOOT_PU.2", "C_BOOT_DEB.1", "SW_BOOT.1"], "power_domain": "3V3"},
-    {"name": "VBUS_USB", "pins": ["J_USBC.A4_B9", "J_USBC.B4_A9", "U_USB_ESD.VBUS"], "power_domain": "VBUS_5V"},
+    {"name": "VBUS_USB", "pins": ["J_USBC.A4", "J_USBC.A9", "J_USBC.B4", "J_USBC.B9", "U_USB_ESD.VBUS"], "power_domain": "VBUS_5V"},
     {"name": "USB_CC1", "pins": ["J_USBC.A5", "R_CC1.1"], "power_domain": "VBUS_5V"},
     {"name": "USB_CC2", "pins": ["J_USBC.B5", "R_CC2.1"], "power_domain": "VBUS_5V"},
     {"name": "USB_DP_EXT", "pins": ["J_USBC.A6", "J_USBC.B6", "U_USB_ESD.1", "U_USB_ESD.6", "R_USB_DP.1"], "power_domain": "VBUS_5V"},
@@ -56,7 +56,7 @@
         "U_MCU.1", "U_MCU.40", "U_MCU.EPAD",
         "C_MCU_BULK.2", "C_MCU_10U.2", "C_MCU_100N_1.2", "C_MCU_100N_2.2",
         "C_EN_RST.2", "SW_RST.2", "C_BOOT_DEB.2", "SW_BOOT.2",
-        "J_USBC.A1_B12", "J_USBC.B1_A12", "J_USBC.S1", "J_USBC.S2", "J_USBC.S3", "J_USBC.S4",
+        "J_USBC.A1", "J_USBC.A12", "J_USBC.B1", "J_USBC.B12", "J_USBC.S1",
         "R_CC1.2", "R_CC2.2", "U_USB_ESD.GND"
       ],
       "power_domain": "GND"
@@ -64,7 +64,7 @@
   ],
   "external_ports": [
     {"port_name": "+3V3", "pin_ref": "U_MCU.3V3", "port_kind": "power", "power_domain": "3V3"},
-    {"port_name": "VBUS_USB", "pin_ref": "J_USBC.A4_B9", "port_kind": "power", "power_domain": "VBUS_5V"},
+    {"port_name": "VBUS_USB", "pin_ref": "J_USBC.A4", "port_kind": "power", "power_domain": "VBUS_5V"},
     {"port_name": "GND", "pin_ref": "U_MCU.1", "port_kind": "gnd", "power_domain": "GND"}
   ],
   "parameters": {

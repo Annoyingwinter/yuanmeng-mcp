@@ -101,6 +101,30 @@ class ComponentSpec(BaseModel):
     datasheet_verified: bool
 
 
+class PadGeometry(BaseModel):
+    """One pad of a vendored KiCad footprint (local y-down coordinates, millimetres)."""
+
+    number: str
+    pad_type: Literal["smd", "thru_hole", "np_thru_hole", "connect"]
+    shape: str
+    at_mm: tuple[float, float]
+    angle_deg: float = 0.0
+    size_mm: tuple[float, float]
+    drill_mm: float | None = None
+    layers: list[str] = Field(default_factory=list)
+
+
+class FootprintGeometry(BaseModel):
+    """Parsed geometry of a vendored KiCad footprint."""
+
+    ref: str
+    courtyard_bbox_mm: tuple[float, float, float, float]
+    pads: list[PadGeometry]
+    named_pad_numbers: frozenset[str]
+    sha256: str
+    source_text: str
+
+
 class McuPinRule(BaseModel):
     """GPIO capability and reservation rule for an MCU pin."""
 

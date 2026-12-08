@@ -1,0 +1,91 @@
+{
+  "kicad_library_tag": "8.0.9",
+  "source": "https://gitlab.com/kicad/libraries/kicad-footprints/-/tree/8.0.9",
+  "license_file": "LICENSES/KICAD_LIBRARIES_LICENSE.md",
+  "footprints": {
+    "Button_Switch_SMD:SW_SPDT_CK_JS102011SAQN": {
+      "path": "Button_Switch_SMD.pretty/SW_SPDT_CK_JS102011SAQN.kicad_mod",
+      "sha256": "4b3c7009924f399d768e4eaaeb3c4fc97abad2e8e6a845b743c2c8a12db6a225"
+    },
+    "Button_Switch_SMD:SW_SPST_B3U-1000P": {
+      "path": "Button_Switch_SMD.pretty/SW_SPST_B3U-1000P.kicad_mod",
+      "sha256": "336ba2e65666c3493cba79aeb6e4a528f6cc15299612eeffd6524bd6216df3b6"
+    },
+    "Capacitor_SMD:C_0603_1608Metric": {
+      "path": "Capacitor_SMD.pretty/C_0603_1608Metric.kicad_mod",
+      "sha256": "cb77dd7fe32d4edf273d7bde468841743c430354037a75be0c07e65fa4694f86"
+    },
+    "Capacitor_SMD:C_0805_2012Metric": {
+      "path": "Capacitor_SMD.pretty/C_0805_2012Metric.kicad_mod",
+      "sha256": "cb2e311f7a8daae9965a43459877671b6eaca70ae9b3deea87c2cb38ff2022ed"
+    },
+    "Capacitor_SMD:CP_Elec_6.3x5.9": {
+      "path": "Capacitor_SMD.pretty/CP_Elec_6.3x5.9.kicad_mod",
+      "sha256": "8af7acb2796cf76fa2f74cbd6e7a0d1a5879ce20efdff1c724641e3ceae623d8"
+    },
+    "Connector_AMASS:AMASS_XT30PW-M_1x02_P2.50mm_Horizontal": {
+      "path": "Connector_AMASS.pretty/AMASS_XT30PW-M_1x02_P2.50mm_Horizontal.kicad_mod",
+      "sha256": "55316c243c7d27bae29e0563415b98a1e07eb398595d53047c69d4f90398256d"
+    },
+    "Connector_JST:JST_PH_B2B-PH-K_1x02_P2.00mm_Vertical": {
+      "path": "Connector_JST.pretty/JST_PH_B2B-PH-K_1x02_P2.00mm_Vertical.kicad_mod",
+      "sha256": "bf42b23f34a0a8c13e9f924349a4da22343a8012767c64faa13de1dcf0978169"
+    },
+    "Connector_PinHeader_2.54mm:PinHeader_1x03_P2.54mm_Horizontal": {
+      "path": "Connector_PinHeader_2.54mm.pretty/PinHeader_1x03_P2.54mm_Horizontal.kicad_mod",
+      "sha256": "1fcb1d61c83f8efb03a3bed72a2650325ec7b0842f55fa8f271681e4f9ee2d74"
+    },
+    "Connector_PinHeader_2.54mm:PinHeader_1x03_P2.54mm_Vertical": {
+      "path": "Connector_PinHeader_2.54mm.pretty/PinHeader_1x03_P2.54mm_Vertical.kicad_mod",
+      "sha256": "c7f544dc1dafeb61e3bb786714cc776993812cd39148d9b6629435009b4d3d45"
+    },
+    "Connector_USB:USB_C_Receptacle_HRO_TYPE-C-31-M-12": {
+      "path": "Connector_USB.pretty/USB_C_Receptacle_HRO_TYPE-C-31-M-12.kicad_mod",
+      "sha256": "6cc588177589475b207970db09fc14a78fbf934829fdb83f7c88286151917634"
+    },
+    "Diode_SMD:D_SMA": {
+      "path": "Diode_SMD.pretty/D_SMA.kicad_mod",
+      "sha256": "cb11ab0ff19a529024b0b307dc7dcd12137c938f2e77f86f592e13aad20cd0e2"
+    },
+    "Fuse:Fuse_2920_7451Metric": {
+      "path": "Fuse.pretty/Fuse_2920_7451Metric.kicad_mod",
+      "sha256": "4f3b6f825dbc2db9af930bc6770866f079620440ca62d6649d0a146ad9ab51dd"
+    },
+    "Inductor_SMD:L_7.3x7.3_H4.5": {
+      "path": "Inductor_SMD.pretty/L_7.3x7.3_H4.5.kicad_mod",
+      "sha256": "2462fa2bb2d4c57efc6ec7c8e134671c5e21a4babc98935790edaa1efaf52a60"
+    },
+    "Inductor_SMD:L_Bourns-SRN4018": {
+      "path": "Inductor_SMD.pretty/L_Bourns-SRN4018.kicad_mod",
+      "sha256": "b724550f5e121be294c81c0fdaa864f5842c4240d3c669aa50d5f3e46fdc5355"
+    },
+    "LED_SMD:LED_0603_1608Metric": {
+      "path": "LED_SMD.pretty/LED_0603_1608Metric.kicad_mod",
+      "sha256": "267aec4317c0a821a1a98e8a4c217c4ccbdbe56801b4c47532f427e612c32404"
+    },
+    "Package_SO:SOIC-8_3.9x4.9mm_P1.27mm": {
+      "path": "Package_SO.pretty/SOIC-8_3.9x4.9mm_P1.27mm.kicad_mod",
+      "sha256": "c9d00ebb11485643a79a464835d54d38171fbfab14ef6c771289f7cf8be2b9a9"
+    },
+    "Package_SO:TI_SO-PowerPAD-8": {
+      "path": "Package_SO.pretty/TI_SO-PowerPAD-8.kicad_mod",
+      "sha256": "4cdcf575a97b40320312eeedf7b9da1e5bfc205c5066407146f9fdf46d5f3111"
+    },
+    "Package_SO:TSSOP-28_4.4x9.7mm_P0.65mm": {
+      "path": "Package_SO.pretty/TSSOP-28_4.4x9.7mm_P0.65mm.kicad_mod",
+      "sha256": "c488d9429da60352b47120f9482d55dd048738c200f7ecc0d33338e17271869f"
+    },
+    "Package_TO_SOT_SMD:SOT-23-6": {
+      "path": "Package_TO_SOT_SMD.pretty/SOT-23-6.kicad_mod",
+      "sha256": "642d7c033e7e1843b311cdd672c46a9640c756eb308edd1afde5eef18650d319"
+    },
+    "Resistor_SMD:R_0603_1608Metric": {
+      "path": "Resistor_SMD.pretty/R_0603_1608Metric.kicad_mod",
+      "sha256": "edc7209daba328d12059edbed06806395a7ec97aaa428aa0029967d58b6d55eb"
+    },
+    "RF_Module:ESP32-S3-WROOM-1": {
+      "path": "RF_Module.pretty/ESP32-S3-WROOM-1.kicad_mod",
+      "sha256": "88842d651e55efd78db3abf716b555ad7298aee2aecbe11fc32cf31730b4632b"
+    }
+  }
+}

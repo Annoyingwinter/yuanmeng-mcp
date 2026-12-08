@@ -7,7 +7,7 @@
     "package": "WROOM-1-41P",
     "kicad_footprint_ref": "RF_Module:ESP32-S3-WROOM-1",
     "footprint_pad_count": 41,
-    "courtyard_mm": [18.0, 25.5, 3.1],
+    "courtyard_mm": [48.0, 41.2, 3.1],
     "model_3d_source": "kicad_official",
     "mating_keepout_mm": {
       "antenna_keepout_radius_mm": 15.0,
@@ -70,7 +70,7 @@
     "package": "TSSOP-28",
     "kicad_footprint_ref": "Package_SO:TSSOP-28_4.4x9.7mm_P0.65mm",
     "footprint_pad_count": 28,
-    "courtyard_mm": [6.4, 10.2, 1.1],
+    "courtyard_mm": [7.7, 10.2, 1.1],
     "model_3d_source": "kicad_official",
     "mating_keepout_mm": null,
     "pins": [
@@ -113,10 +113,10 @@
     "category": "buck_regulator",
     "symbol_kind": "ic_box",
     "value": "TPS56628DDA",
-    "package": "HTSSOP-8-1EP",
-    "kicad_footprint_ref": "Package_SO:HTSSOP-8-1EP_4.4x3mm_P0.65mm_EP2.85x2.2mm",
+    "package": "SO-8-PowerPAD",
+    "kicad_footprint_ref": "Package_SO:TI_SO-PowerPAD-8",
     "footprint_pad_count": 9,
-    "courtyard_mm": [6.4, 3.5, 1.2],
+    "courtyard_mm": [8.0, 5.4, 1.2],
     "model_3d_source": "kicad_official",
     "mating_keepout_mm": null,
     "pins": [
@@ -143,7 +143,7 @@
     "package": "SOT-23-6",
     "kicad_footprint_ref": "Package_TO_SOT_SMD:SOT-23-6",
     "footprint_pad_count": 6,
-    "courtyard_mm": [3.2, 3.2, 1.1],
+    "courtyard_mm": [4.1, 3.4, 1.1],
     "model_3d_source": "kicad_official",
     "mating_keepout_mm": null,
     "pins": [
@@ -167,7 +167,7 @@
     "package": "SOT-23-6",
     "kicad_footprint_ref": "Package_TO_SOT_SMD:SOT-23-6",
     "footprint_pad_count": 6,
-    "courtyard_mm": [3.2, 3.2, 1.1],
+    "courtyard_mm": [4.1, 3.4, 1.1],
     "model_3d_source": "kicad_official",
     "mating_keepout_mm": null,
     "pins": [
@@ -191,7 +191,7 @@
     "package": "SOIC-8",
     "kicad_footprint_ref": "Package_SO:SOIC-8_3.9x4.9mm_P1.27mm",
     "footprint_pad_count": 8,
-    "courtyard_mm": [6.4, 5.4, 1.75],
+    "courtyard_mm": [7.4, 5.4, 1.75],
     "model_3d_source": "kicad_official",
     "mating_keepout_mm": null,
     "pins": [
@@ -217,7 +217,7 @@
     "package": "0603",
     "kicad_footprint_ref": "Resistor_SMD:R_0603_1608Metric",
     "footprint_pad_count": 2,
-    "courtyard_mm": [2.5, 1.4, 0.55],
+    "courtyard_mm": [2.96, 1.46, 0.55],
     "model_3d_source": "kicad_official",
     "mating_keepout_mm": null,
     "pins": [
@@ -237,7 +237,7 @@
     "package": "0603",
     "kicad_footprint_ref": "Resistor_SMD:R_0603_1608Metric",
     "footprint_pad_count": 2,
-    "courtyard_mm": [2.5, 1.4, 0.55],
+    "courtyard_mm": [2.96, 1.46, 0.55],
     "model_3d_source": "kicad_official",
     "mating_keepout_mm": null,
     "pins": [
@@ -257,7 +257,7 @@
     "package": "0603",
     "kicad_footprint_ref": "Resistor_SMD:R_0603_1608Metric",
     "footprint_pad_count": 2,
-    "courtyard_mm": [2.5, 1.4, 0.55],
+    "courtyard_mm": [2.96, 1.46, 0.55],
     "model_3d_source": "kicad_official",
     "mating_keepout_mm": null,
     "pins": [
@@ -277,7 +277,7 @@
     "package": "0603",
     "kicad_footprint_ref": "Resistor_SMD:R_0603_1608Metric",
     "footprint_pad_count": 2,
-    "courtyard_mm": [2.5, 1.4, 0.55],
+    "courtyard_mm": [2.96, 1.46, 0.55],
     "model_3d_source": "kicad_official",
     "mating_keepout_mm": null,
     "pins": [
@@ -297,7 +297,7 @@
     "package": "0603",
     "kicad_footprint_ref": "Resistor_SMD:R_0603_1608Metric",
     "footprint_pad_count": 2,
-    "courtyard_mm": [2.5, 1.4, 0.55],
+    "courtyard_mm": [2.96, 1.46, 0.55],
     "model_3d_source": "kicad_official",
     "mating_keepout_mm": null,
     "pins": [
@@ -317,7 +317,7 @@
     "package": "0603",
     "kicad_footprint_ref": "Resistor_SMD:R_0603_1608Metric",
     "footprint_pad_count": 2,
-    "courtyard_mm": [2.5, 1.4, 0.55],
+    "courtyard_mm": [2.96, 1.46, 0.55],
     "model_3d_source": "kicad_official",
     "mating_keepout_mm": null,
     "pins": [
@@ -337,7 +337,7 @@
     "package": "0603",
     "kicad_footprint_ref": "Resistor_SMD:R_0603_1608Metric",
     "footprint_pad_count": 2,
-    "courtyard_mm": [2.5, 1.4, 0.55],
+    "courtyard_mm": [2.96, 1.46, 0.55],
     "model_3d_source": "kicad_official",
     "mating_keepout_mm": null,
     "pins": [
@@ -357,7 +357,7 @@
     "package": "0603",
     "kicad_footprint_ref": "Resistor_SMD:R_0603_1608Metric",
     "footprint_pad_count": 2,
-    "courtyard_mm": [2.5, 1.4, 0.55],
+    "courtyard_mm": [2.96, 1.46, 0.55],
     "model_3d_source": "kicad_official",
     "mating_keepout_mm": null,
     "pins": [
@@ -377,7 +377,7 @@
     "package": "0603",
     "kicad_footprint_ref": "Resistor_SMD:R_0603_1608Metric",
     "footprint_pad_count": 2,
-    "courtyard_mm": [2.5, 1.4, 0.55],
+    "courtyard_mm": [2.96, 1.46, 0.55],
     "model_3d_source": "kicad_official",
     "mating_keepout_mm": null,
     "pins": [
@@ -397,7 +397,7 @@
     "package": "0603",
     "kicad_footprint_ref": "Resistor_SMD:R_0603_1608Metric",
     "footprint_pad_count": 2,
-    "courtyard_mm": [2.5, 1.4, 0.55],
+    "courtyard_mm": [2.96, 1.46, 0.55],
     "model_3d_source": "kicad_official",
     "mating_keepout_mm": null,
     "pins": [
@@ -417,7 +417,7 @@
     "package": "0603",
     "kicad_footprint_ref": "Capacitor_SMD:C_0603_1608Metric",
     "footprint_pad_count": 2,
-    "courtyard_mm": [2.5, 1.4, 0.9],
+    "courtyard_mm": [2.96, 1.46, 0.9],
     "model_3d_source": "kicad_official",
     "mating_keepout_mm": null,
     "pins": [
@@ -437,7 +437,7 @@
     "package": "0603",
     "kicad_footprint_ref": "Capacitor_SMD:C_0603_1608Metric",
     "footprint_pad_count": 2,
-    "courtyard_mm": [2.5, 1.4, 0.9],
+    "courtyard_mm": [2.96, 1.46, 0.9],
     "model_3d_source": "kicad_official",
     "mating_keepout_mm": null,
     "pins": [
@@ -457,7 +457,7 @@
     "package": "0805",
     "kicad_footprint_ref": "Capacitor_SMD:C_0805_2012Metric",
     "footprint_pad_count": 2,
-    "courtyard_mm": [2.9, 1.8, 1.4],
+    "courtyard_mm": [3.4, 1.96, 1.4],
     "model_3d_source": "kicad_official",
     "mating_keepout_mm": null,
     "pins": [
@@ -477,7 +477,7 @@
     "package": "0805",
     "kicad_footprint_ref": "Capacitor_SMD:C_0805_2012Metric",
     "footprint_pad_count": 2,
-    "courtyard_mm": [2.9, 1.8, 1.4],
+    "courtyard_mm": [3.4, 1.96, 1.4],
     "model_3d_source": "kicad_official",
     "mating_keepout_mm": null,
     "pins": [
@@ -497,7 +497,7 @@
     "package": "SMD-6.3x5.9",
     "kicad_footprint_ref": "Capacitor_SMD:CP_Elec_6.3x5.9",
     "footprint_pad_count": 2,
-    "courtyard_mm": [7.5, 7.0, 6.0],
+    "courtyard_mm": [9.6, 7.1, 6.0],
     "model_3d_source": "kicad_official",
     "mating_keepout_mm": null,
     "pins": [
@@ -517,7 +517,7 @@
     "package": "SMD-7.3x7.3",
     "kicad_footprint_ref": "Inductor_SMD:L_7.3x7.3_H4.5",
     "footprint_pad_count": 2,
-    "courtyard_mm": [8.0, 8.0, 4.5],
+    "courtyard_mm": [8.4, 7.8, 4.5],
     "model_3d_source": "kicad_official",
     "mating_keepout_mm": null,
     "pins": [
@@ -535,9 +535,9 @@
     "symbol_kind": "inductor",
     "value": "3.3uH/3A",
     "package": "SMD-4.0x4.0",
-    "kicad_footprint_ref": "Inductor_SMD:L_Bourns_SRN4018",
+    "kicad_footprint_ref": "Inductor_SMD:L_Bourns-SRN4018",
     "footprint_pad_count": 2,
-    "courtyard_mm": [4.6, 4.6, 2.0],
+    "courtyard_mm": [5.06, 4.5, 2.0],
     "model_3d_source": "kicad_official",
     "mating_keepout_mm": null,
     "pins": [
@@ -557,7 +557,7 @@
     "package": "SMA",
     "kicad_footprint_ref": "Diode_SMD:D_SMA",
     "footprint_pad_count": 2,
-    "courtyard_mm": [5.5, 3.0, 2.3],
+    "courtyard_mm": [7.0, 3.5, 2.3],
     "model_3d_source": "kicad_official",
     "mating_keepout_mm": null,
     "pins": [
@@ -577,7 +577,7 @@
     "package": "0603",
     "kicad_footprint_ref": "LED_SMD:LED_0603_1608Metric",
     "footprint_pad_count": 2,
-    "courtyard_mm": [2.5, 1.4, 0.8],
+    "courtyard_mm": [2.96, 1.46, 0.8],
     "model_3d_source": "kicad_official",
     "mating_keepout_mm": null,
     "pins": [
@@ -597,7 +597,7 @@
     "package": "2920",
     "kicad_footprint_ref": "Fuse:Fuse_2920_7451Metric",
     "footprint_pad_count": 2,
-    "courtyard_mm": [8.2, 5.8, 1.4],
+    "courtyard_mm": [9.2, 5.96, 1.4],
     "model_3d_source": "kicad_official",
     "mating_keepout_mm": null,
     "pins": [
@@ -615,9 +615,9 @@
     "symbol_kind": "ic_box",
     "value": "XT30PW-M",
     "package": "XT30-RA",
-    "kicad_footprint_ref": "Connector_AMASS:AMASS_XT30PW-M_1x02_P5.0mm_Horizontal",
+    "kicad_footprint_ref": "Connector_AMASS:AMASS_XT30PW-M_1x02_P2.50mm_Horizontal",
     "footprint_pad_count": 2,
-    "courtyard_mm": [13.5, 10.5, 14.0],
+    "courtyard_mm": [14.3, 15.85, 14.0],
     "model_3d_source": "parametric_build123d",
     "mating_keepout_mm": {
       "plug_box_mm": [13.5, 18.0, 14.0],
@@ -641,7 +641,7 @@
     "package": "JST-PH-2P",
     "kicad_footprint_ref": "Connector_JST:JST_PH_B2B-PH-K_1x02_P2.00mm_Vertical",
     "footprint_pad_count": 2,
-    "courtyard_mm": [6.5, 5.0, 8.0],
+    "courtyard_mm": [6.9, 5.5, 8.0],
     "model_3d_source": "kicad_official",
     "mating_keepout_mm": {
       "plug_box_mm": [6.5, 5.5, 14.0],
@@ -664,8 +664,8 @@
     "value": "TYPE-C-31-M-12",
     "package": "USB-C-16P",
     "kicad_footprint_ref": "Connector_USB:USB_C_Receptacle_HRO_TYPE-C-31-M-12",
-    "footprint_pad_count": 16,
-    "courtyard_mm": [9.6, 8.0, 3.3],
+    "footprint_pad_count": 17,
+    "courtyard_mm": [10.64, 9.42, 3.3],
     "model_3d_source": "kicad_official",
     "mating_keepout_mm": {
       "plug_box_mm": [12.5, 14.0, 6.8],
@@ -673,10 +673,14 @@
       "mating_travel_mm": 12.0
     },
     "pins": [
-      {"pin_num": "A1_B12", "pin_name": "GND_1", "electrical_type": "gnd", "power_domain": "GND", "mandatory": true},
-      {"pin_num": "B1_A12", "pin_name": "GND_2", "electrical_type": "gnd", "power_domain": "GND", "mandatory": true},
-      {"pin_num": "A4_B9", "pin_name": "VBUS_1", "electrical_type": "power_out", "power_domain": "VBUS_5V", "mandatory": true},
-      {"pin_num": "B4_A9", "pin_name": "VBUS_2", "electrical_type": "power_out", "power_domain": "VBUS_5V", "mandatory": true},
+      {"pin_num": "A1", "pin_name": "GND", "electrical_type": "gnd", "power_domain": "GND", "mandatory": true},
+      {"pin_num": "A12", "pin_name": "GND", "electrical_type": "gnd", "power_domain": "GND", "mandatory": true},
+      {"pin_num": "B1", "pin_name": "GND", "electrical_type": "gnd", "power_domain": "GND", "mandatory": true},
+      {"pin_num": "B12", "pin_name": "GND", "electrical_type": "gnd", "power_domain": "GND", "mandatory": true},
+      {"pin_num": "A4", "pin_name": "VBUS", "electrical_type": "power_out", "power_domain": "VBUS_5V", "mandatory": true},
+      {"pin_num": "A9", "pin_name": "VBUS", "electrical_type": "power_out", "power_domain": "VBUS_5V", "mandatory": true},
+      {"pin_num": "B4", "pin_name": "VBUS", "electrical_type": "power_out", "power_domain": "VBUS_5V", "mandatory": true},
+      {"pin_num": "B9", "pin_name": "VBUS", "electrical_type": "power_out", "power_domain": "VBUS_5V", "mandatory": true},
       {"pin_num": "A5", "pin_name": "CC1", "electrical_type": "passive", "power_domain": "VBUS_5V", "mandatory": true},
       {"pin_num": "B5", "pin_name": "CC2", "electrical_type": "passive", "power_domain": "VBUS_5V", "mandatory": true},
       {"pin_num": "A6", "pin_name": "DP1", "electrical_type": "bidirectional", "power_domain": "VBUS_5V", "mandatory": true},
@@ -685,10 +689,7 @@
       {"pin_num": "B7", "pin_name": "DN2", "electrical_type": "bidirectional", "power_domain": "VBUS_5V", "mandatory": true},
       {"pin_num": "A8", "pin_name": "SBU1", "electrical_type": "passive", "power_domain": null, "mandatory": false},
       {"pin_num": "B8", "pin_name": "SBU2", "electrical_type": "passive", "power_domain": null, "mandatory": false},
-      {"pin_num": "S1", "pin_name": "SHIELD_1", "electrical_type": "gnd", "power_domain": "GND", "mandatory": true},
-      {"pin_num": "S2", "pin_name": "SHIELD_2", "electrical_type": "gnd", "power_domain": "GND", "mandatory": true},
-      {"pin_num": "S3", "pin_name": "SHIELD_3", "electrical_type": "gnd", "power_domain": "GND", "mandatory": true},
-      {"pin_num": "S4", "pin_name": "SHIELD_4", "electrical_type": "gnd", "power_domain": "GND", "mandatory": true}
+      {"pin_num": "S1", "pin_name": "SHIELD", "electrical_type": "gnd", "power_domain": "GND", "mandatory": true}
     ],
     "procurement_ref": "C165948",
     "datasheet_url": "https://datasheet.lcsc.com/lcsc/1811131825_Korean-Hroparts-Elec-TYPE-C-31-M-12_C165948.pdf",
@@ -703,7 +704,7 @@
     "package": "PinHeader-1x03-2.54-V",
     "kicad_footprint_ref": "Connector_PinHeader_2.54mm:PinHeader_1x03_P2.54mm_Vertical",
     "footprint_pad_count": 3,
-    "courtyard_mm": [3.0, 8.2, 8.5],
+    "courtyard_mm": [3.6, 8.65, 8.5],
     "model_3d_source": "parametric_build123d",
     "mating_keepout_mm": {
       "plug_box_mm": [3.2, 8.4, 15.0],
@@ -728,7 +729,7 @@
     "package": "PinHeader-1x03-2.54-RA",
     "kicad_footprint_ref": "Connector_PinHeader_2.54mm:PinHeader_1x03_P2.54mm_Horizontal",
     "footprint_pad_count": 3,
-    "courtyard_mm": [8.5, 8.2, 3.2],
+    "courtyard_mm": [12.35, 8.65, 3.2],
     "model_3d_source": "parametric_build123d",
     "mating_keepout_mm": {
       "plug_box_mm": [12.0, 8.4, 3.6],
@@ -753,7 +754,7 @@
     "package": "SMD-3.0x2.5",
     "kicad_footprint_ref": "Button_Switch_SMD:SW_SPST_B3U-1000P",
     "footprint_pad_count": 2,
-    "courtyard_mm": [4.2, 3.0, 1.6],
+    "courtyard_mm": [4.8, 3.3, 1.6],
     "model_3d_source": "kicad_official",
     "mating_keepout_mm": null,
     "pins": [
@@ -773,7 +774,7 @@
     "package": "SPDT-SMD",
     "kicad_footprint_ref": "Button_Switch_SMD:SW_SPDT_CK_JS102011SAQN",
     "footprint_pad_count": 3,
-    "courtyard_mm": [9.5, 4.2, 3.6],
+    "courtyard_mm": [10.0, 8.75, 3.6],
     "model_3d_source": "kicad_official",
     "mating_keepout_mm": {
       "plug_box_mm": [9.5, 6.0, 4.0],
