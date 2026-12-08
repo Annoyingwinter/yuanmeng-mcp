@@ -1,459 +1,313 @@
-# M2 PCB Form Factor & KiCad Export Implementation Plan
+# M2 PCB Form Factor & KiCad Export Implementation Plan (rev 2)
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Build and verify Milestone M2 of `yuanmeng_mcp` — semantic PCB layout solver (`pcb_form_solve`) bounded by M1's upstream `pcb_cavity_max_mm`, curated KiCad-compatible footprint geometry + CC-BY-SA 4.0 attribution, 3D mating-plug keepout volumes, 4 mm high-current power corridor & ratsnest orientation checks, `build123d` PCB 3D STEP/GLB export, and pure-Python KiCad 8+ `.kicad_pcb` export wired into the MCP `stdio` server.
+> **Rev 2 (2026-12-08, Claude):** applies the review in `.superpowers/reviews/2026-12-08-m2-plan-review_Claude.md`, approved by the owner. Changes from rev 1: footprints are vendored verbatim from KiCad 8.0.9 (no hand-authored pad coordinates); four M1 catalog footprint/pin errors are corrected; stdout isolation relies on the MCP SDK's fd-level claim (`mcp>=2.3`) instead of `redirect_stdout`; the solver is split into Tasks 2 and 3; shared test fixtures move to `tests/conftest.py`; the default board is 2-layer; a manual EasyEDA Pro import check gates the merge.
 
-**Architecture:** Extend the existing `ProjectState` (`pcb_form` stage) with a deterministic 2D/3D PCB form solver consuming `KinematicsPowerResult.body_envelope.pcb_cavity_max_mm` and `ExpandedCircuit`; keep KiCad footprint pad geometry in a versioned JSON catalog verified against `components.json`; emit `board.kicad_pcb` via a zero-dependency pure-Python S-expression generator and `pcb_assembly.step`/`pcb_assembly.glb` via `build123d` (with strict `stdout`-to-`stderr` isolation), then expose `pcb_form_solve` through `YuanmengService` and MCP `stdio`.
+**Goal:** Build and verify Milestone M2 of `yuanmeng_mcp`: the `pcb_form_solve` tool, which places the M1 circuit on a board inside M1's `pcb_cavity_max_mm`, checks courtyards, 3D plug keepouts, 4 mm power corridors and PCA9685 orientation, and exports `board.kicad_pcb` (pure Python) plus `pcb_assembly.step` / `pcb_assembly.glb` (`build123d`).
 
-**Tech Stack:** Python 3.11+ (verified Python 3.14 on Windows 11), `pydantic>=2.9`, `mcp>=1.2`, `build123d>=0.14.0` (pulls native `cadquery-ocp-novtk` wheel on Windows — no local KiCad, no Java), `pytest>=8.0`.
+**Architecture:** Footprint geometry is read at runtime from vendored, hash-pinned KiCad 8.0.9 `.kicad_mod` files through a small shared S-expression parser. A deterministic two-phase solver (edge parts and keepouts first, then the interior) produces a `PcbFormResult` in a right-handed board frame. Two exporters consume that result: one writes KiCad 8 board text by embedding the vendored footprint bodies, the other builds `build123d` geometry. `YuanmengService.pcb_form_solve` wires everything into the `pcb_form` stage of the M1 store.
 
-**Spec:** [2026-12-06-ai-hardware-platform-prototype-design.md](file:///E:/圆梦/docs/superpowers/specs/2026-12-06-ai-hardware-platform-prototype-design.md) (§3.2, §4.2, §5.3, §6.4, §7.1, §8, §9)
+**Tech Stack:** Python 3.11+ (dev venv 3.14, Windows 11), `pydantic>=2.9`, `mcp>=2.3`, `build123d>=0.14.0` (pulls `cadquery-ocp-novtk`; no KiCad, no Java), `pytest>=8.0`.
 
-**Predecessor Plan (Completed on `main`):** [2026-12-06-m1-core-circuit-loop.md](file:///E:/圆梦/docs/superpowers/plans/2026-12-06-m1-core-circuit-loop.md)
+**Spec:** `docs/superpowers/specs/2026-12-06-ai-hardware-platform-prototype-design.md` (§3.2, §4.2, §5.3, §6.4, §7.1, §8, §9). Predecessor: `docs/superpowers/plans/2026-12-06-m1-core-circuit-loop.md` (merged).
 
 ---
 
 ## Global Constraints
 
-- Runtime: Windows 11 primary target + macOS/Linux; Python `>= 3.11`; `uv` / `uvx`; ZERO local KiCad, ZERO Java, ZERO AGPL-3.0 dependencies (`easyeda2kicad` strictly forbidden).
-- `stdio` isolation: MCP JSON-RPC owns `stdout`. Importing or executing `build123d` / `OCP` (C++ OpenCascade bindings) MUST NEVER emit stray text to `stdout`; wrap CAD import/export with explicit stdout protection and verify in a live MCP `stdio` subprocess test.
-- Encoding: Explicit `encoding="utf-8"` on EVERY file read/write (`.kicad_pcb`, `pcb_layout.json`, `project.json`, license files).
-- Licensing: Curated footprint geometry follows KiCad Official Library definitions (`CC-BY-SA 4.0` with KiCad design exception) accompanied by an attribution file packaged inside `src/yuanmeng_mcp/catalog/data/LICENSES/`; NEVER bundle full multi-GB `kicad-packages3D` or scraped LCSC assets.
-- Acyclic cavity flow (Spec A1): `pcb_form_solve` MUST treat `kinematics_power.body_envelope.pcb_cavity_max_mm` as the hard upper bound for board length and width — never invent or exceed body cavity bounds.
-- Board geometry & physical keepouts (Spec §6.4):
-  - Default `1.6 mm` FR4 thickness, 4 corner M2.5 mounting holes (`drill = 2.7 mm`, keepout radius `2.8 mm`, corner inset `4.0 mm`).
-  - `ESP32-S3-WROOM-1` antenna placed at an unobstructed edge with a copper/component keepout zone (`15.0 mm × 6.0 mm`, matching `mcu_esp32s3_wroom_core.json` parameter and marked for Espressif Hardware Design Guidelines verification).
-  - Generate explicit 3D `MatingKeepoutBox` volumes for USB-C cable overhang, XT30/PH2.0 battery plug travel, power switch toggle, and all 8 servo headers (`vertical` = `15.0 mm` `+Z`, `right_angle` = `3.6 mm` `+Z` + `12.0 mm` outward edge travel).
-  - Verify `>= 4.0 mm` unobstructed high-current corridor from each servo Buck output cap (`C_OUT_SOLID_L`/`R`) to its 4-servo header bank (`J_SRV_L0..L3` / `J_SRV_R0..R3`).
-- `.kicad_pcb` disclosure (Spec B8): Every `pcb_form_solve` response MUST include a disclaimer noting that v1 exports `.kicad_pcb` without `.kicad_sch` (no schematic back-annotation in EasyEDA Pro / KiCad), alongside the `vendor_ref_pending_ee_review` banner.
+- Windows 11 first, macOS/Linux compatible; Python `>= 3.11`; `uv`/`uvx`. Zero KiCad, zero Java, zero AGPL (`easyeda2kicad` forbidden).
+- **stdout:** MCP JSON-RPC owns the wire. Rely on `mcp>=2.3`'s `stdio_server`, which diverts fd 1 to stderr while serving (C/C++ writes included, Windows std handle rebound). Never import `build123d`/`OCP` at module import time of `server.py`; import lazily inside the exporter. Do not add `redirect_stdout` hacks. The live stdio subprocess test in Task 6 is the gate.
+- **Encoding:** explicit `encoding="utf-8"` on every text read/write.
+- **Footprints:** only the vendored files under `src/yuanmeng_mcp/catalog/data/kicad_footprints/` (KiCad library tag `8.0.9`, source `https://gitlab.com/kicad/libraries/kicad-footprints`), each SHA-256-pinned in `MANIFEST.json`. The license file is the tag's `LICENSE.md`, copied verbatim. Never bundle `kicad-packages3D` or LCSC assets. Never hand-author pad coordinates.
+- **Board frame (all solver and 3D code):** right-handed and consistent with URDF. `X` runs along the board length `0..L` with rear at `X=0` and front at `X=L`. `Y` runs along the width `0..W` with right at `Y=0` and left at `Y=W`. `Z` points up; the board's bottom face is at `Z=0` and its top face at `Z=board_thickness_mm`. Rotation is in degrees, counter-clockwise viewed from `+Z`.
+- **KiCad mapping:** `kicad_x = 100.0 + x_mm` and `kicad_y = 100.0 + (W - y_mm)`. Footprint rotation passes through unchanged. Footprint-local coordinates in `.kicad_mod` are KiCad y-down, so convert a local point to the board frame as `(px, -py)` before rotating. In board files, pad and text `(at x y angle)` use footprint-relative x/y, but the angle is absolute (local pad angle plus footprint rotation).
+- **Cavity bound:** `kinematics_power.body_envelope.pcb_cavity_max_mm` (length, width) is the hard upper bound. Defaults: thickness `1.6`, corner radius `3.0`, 4 corner holes for M2.5 screws (`drill 2.7`, keepout radius `2.8`, hole centre inset `4.0` from each edge).
+- **ESP32 antenna:** keep the antenna end at the `esp32_antenna` edge, with a 2D copper/component keepout `15.0 × 6.0 mm` from the `mcu_esp32s3_wroom_core` parameters (flagged for checking against the Espressif hardware design guidelines).
+- **Mating keepouts:** taken from `ComponentSpec.mating_keepout_mm`. A `+Z` box spans from the top face to `top + plug_box_mm[2]`. An `edge_outward` box extends `mating_travel_mm` beyond the board edge the part faces.
+- **Corridor:** at least `4.0 mm` clear from each servo buck output bulk cap (`C_OUT_SOLID_L`/`R`) to its header bank (`J_SRV_L0..L3` / `J_SRV_R0..R3`).
+- **Disclosure:** every `pcb_form_solve` response carries the `vendor_ref_pending_ee_review` banner and `kicad_pcb_disclaimer`, the latter stating that v1 exports `.kicad_pcb` without `.kicad_sch`, so EasyEDA Pro and KiCad get no schematic back-annotation.
+- **Default layers:** `target_layers = 2`. Density warning `PCB_DENSITY_HIGH` when board area / total courtyard area `< 2.0` (2-layer) or `< 1.5` (4-layer); for a 2-layer board the suggestion recommends 4 layers.
 
 ## Review Focus
 
-The five uncovered input classes or failure modes most likely to bite a real user in M2 — each pinned by an explicit test in the owning task below:
-1. **Stale/failed upstream stage guard (Task 2):** Calling `pcb_form_solve` when `circuit` is `empty`, `failed`, or `stale` (e.g., after changing `kinematics_and_power_solve` without re-running `circuit_compose`) MUST return `UPSTREAM_STAGE_INVALID` naming the stale/missing stage instead of laying out an outdated netlist.
-2. **Board edge-conflict & out-of-cavity rejection (Task 2, Spec B6):** Assigning `usb_c` to `"left"` (colliding with the 4 left servo headers) MUST fail with `EDGE_CONFLICT`; requesting `board_length_mm > pcb_cavity_max_mm[0]` or `<= 0` / `NaN` MUST fail cleanly with `BOARD_EXCEEDS_CAVITY` or `INVALID_INPUT` without mutating an existing valid `pcb_form`.
-3. **Footprint pad-number parity with circuit nets (Task 1 & Task 3):** Every pin referenced in `netlist.json` (including multi-pad pins like `ESP32` `GND` pads `1`, `40`, `41` and `AO4407A` pads `1..8` and `USB-C` `A1_B12`/`S1..S4`) MUST map to an exact pad in `board.kicad_pcb` with matching `(net <id> "<name>")` — zero unmapped pads or silently dropped nets!
-4. **Right-angle vs vertical header 3D keepout propagation (Task 2 & Task 4):** Switching `servo_pca9685_8ch_split.header_orientation` from `"vertical"` to `"right_angle"` and re-running `circuit_compose` -> `pcb_form_solve` MUST drop servo mating keepout `+Z` top height from `>= 15.0 mm` down to `<= 4.0 mm` (and shift keepout outward along `±Y`), and reflect the shorter header geometry in `pcb_assembly.step`/`.glb`.
-5. **OpenCascade / `build123d` `stdout` cleanliness in live MCP `stdio` subprocess (Task 5):** Executing a live JSON-RPC `tools/call` for `pcb_form_solve` (which imports `build123d` / `OCP` and exports STEP + GLB) over `stdio` on native Windows (without `PYTHONUTF8=1`) MUST emit ONLY valid JSON-RPC lines on `stdout` with zero OpenCascade banner or warning bytes.
+1. **Stale/failed upstream (Task 3 / Task 6):** `pcb_form_solve` with `circuit` empty, failed or stale returns `UPSTREAM_STAGE_INVALID` naming the stage, and never lays out an old netlist.
+2. **Edge conflict and cavity rejection (Task 2):** `usb_c="left"` → `EDGE_CONFLICT`; length above the cavity → `BOARD_EXCEEDS_CAVITY`; non-positive or NaN → `INVALID_INPUT`, with an existing valid `pcb_form` left untouched (Task 6).
+3. **Pad/net parity (Tasks 1 and 4):** every pin in the expanded circuit binds every pad with that number in `board.kicad_pcb` (ESP32 pad `41` = 1 SMD pad plus 12 via pads; USB-C `S1` = 4 shell pads; TPS56628 pad `9` = 4 entries). No unmapped named pad, no dropped net.
+4. **Right-angle headers (Tasks 2 and 5):** `header_orientation="right_angle"` drops the servo keepout top from `>= 15.0 + 1.6` to `<= 5.5 mm`, pushes the keepout out past the side edge, and lowers the 3D `max_z_mm`.
+5. **Native stdout writes (Task 6):** a live `tools/call pcb_form_solve` over stdio on Windows, without `PYTHONUTF8=1`, leaves only JSON-RPC lines on stdout and creates all four artifacts.
 
 ---
 
 ## File Structure
 
 ```text
-E:\圆梦\
-├── pyproject.toml                                         # Modify: add build123d>=0.14.0
-├── README.md                                              # Modify: update M2 capabilities & build123d download note
-├── src/yuanmeng_mcp/
-│   ├── catalog/
-│   │   ├── loader.py                                      # Modify: load footprints.json + validate footprint-pin parity
-│   │   └── data/
-│   │       ├── footprints.json                            # Create: KiCad-compatible pad/courtyard geometry for all 33 catalog components
-│   │       └── LICENSES/
-│   │           └── KICAD_LIBRARIES_CC_BY_SA_4.0.md        # Create: KiCad Official Library CC-BY-SA 4.0 attribution & design exception
-│   ├── models/
-│   │   └── catalog.py                                     # Modify: add PadGeometry, FootprintGeometry schemas
-│   ├── solvers/
-│   │   └── pcb_form.py                                    # Create: PcbFormInput, PlacedComponent, MatingKeepoutBox, PcbFormResult, solve_pcb_form
-│   ├── exporters/
-│   │   ├── __init__.py                                    # Create
-│   │   ├── kicad_pcb.py                                   # Create: pure-Python KiCad 8+ S-expression writer & structural parser/validator
-│   │   └── pcb_3d.py                                      # Create: build123d PCB FR4 + parametric component 3D STEP/GLB exporter (with stdout guard)
-│   ├── workflow/
-│   │   └── workflow_guide.md                              # Modify: add pcb_form_solve step, edge conflict & header-orientation repair rules
-│   └── server.py                                          # Modify: add pcb_form_solve to YuanmengService & MCP server
-└── tests/
-    ├── test_footprint_catalog.py                          # Create (Task 1): footprint pad parity & CC-BY-SA license check
-    ├── test_pcb_form_solver.py                            # Create (Task 2): cavity bounds, edge conflict, courtyard, 4mm corridor, keepouts, ratsnest
-    ├── test_kicad_pcb_exporter.py                         # Create (Task 3): S-expression syntax/structure, 100% net & pad coverage, mounting holes, LCSC attrs
-    ├── test_pcb_3d_exporter.py                            # Create (Task 4): build123d STEP & GLB export, non-empty valid geometry, vertical vs right-angle height
-    └── test_mcp_server_e2e.py                             # Modify (Task 5): M1+M2 E2E linkage (USB-C rear_center->rear_right, left conflict, right-angle switch) + live stdio build123d test
+pyproject.toml                                        # Modify (T5/T6): build123d>=0.14.0; mcp>=2.3
+README.md                                             # Modify (T5): M2 artifacts, first-run OCP download note
+src/yuanmeng_mcp/
+├── kicad/__init__.py                                 # Create (T1)
+├── kicad/sexpr.py                                    # Create (T1): tokenizer/parser/serializer shared by T1 and T4
+├── kicad/footprint.py                                # Create (T1): parse .kicad_mod -> FootprintGeometry
+├── catalog/loader.py                                 # Modify (T1): get_footprint, list_components, integrity checks
+├── catalog/data/components.json                      # Modify (T1): 4 corrections + courtyards from files
+├── catalog/data/blocks/mcu_esp32s3_wroom_core.json   # Modify (T1): USB-C pin names
+├── catalog/data/kicad_footprints/MANIFEST.json       # Create (T1)
+├── catalog/data/kicad_footprints/<Lib>.pretty/*.kicad_mod   # Create (T1): 21 verbatim files
+├── catalog/data/LICENSES/KICAD_LIBRARIES_LICENSE.md  # Create (T1): verbatim LICENSE.md @ 8.0.9
+├── models/catalog.py                                 # Modify (T1): PadGeometry, FootprintGeometry
+├── solvers/pcb_form.py                               # Create (T2, extended T3)
+├── exporters/__init__.py                             # Create (T4)
+├── exporters/kicad_pcb.py                            # Create (T4)
+├── exporters/pcb_3d.py                               # Create (T5)
+├── workflow/workflow_guide.md                        # Modify (T6)
+└── server.py                                         # Modify (T6)
+tests/
+├── conftest.py                                       # Create (T1): shared fixtures
+├── test_footprint_catalog.py                         # Create (T1)
+├── test_pcb_form_solver.py                           # Create (T2, extended T3)
+├── test_kicad_pcb_exporter.py                        # Create (T4)
+├── test_pcb_3d_exporter.py                           # Create (T5)
+└── test_mcp_server_e2e.py                            # Modify (T6)
 ```
+
+Vendored source files (already downloaded and inspected by the plan author; copy them verbatim from the scratch download or re-fetch from the URL pattern `https://gitlab.com/kicad/libraries/kicad-footprints/-/raw/8.0.9/<Lib>.pretty/<Name>.kicad_mod`):
+
+| Lib:Name | Distinct named pads |
+|---|---|
+| `RF_Module:ESP32-S3-WROOM-1` | `1..41` (`41` = 1 SMD + 12 thru-hole via pads; 9 unnamed paste pads) |
+| `Package_SO:TSSOP-28_4.4x9.7mm_P0.65mm` | `1..28` |
+| `Package_SO:TI_SO-PowerPAD-8` | `1..9` (`9` ×4) |
+| `Package_TO_SOT_SMD:SOT-23-6` | `1..6` |
+| `Package_SO:SOIC-8_3.9x4.9mm_P1.27mm` | `1..8` |
+| `Resistor_SMD:R_0603_1608Metric`, `Capacitor_SMD:C_0603_1608Metric`, `Capacitor_SMD:C_0805_2012Metric`, `Capacitor_SMD:CP_Elec_6.3x5.9`, `Inductor_SMD:L_7.3x7.3_H4.5`, `Inductor_SMD:L_Bourns-SRN4018`, `Diode_SMD:D_SMA`, `LED_SMD:LED_0603_1608Metric`, `Fuse:Fuse_2920_7451Metric`, `Button_Switch_SMD:SW_SPST_B3U-1000P`, `Connector_JST:JST_PH_B2B-PH-K_1x02_P2.00mm_Vertical` | `1,2` |
+| `Connector_AMASS:AMASS_XT30PW-M_1x02_P2.50mm_Horizontal` | `1,2` (+2 unnamed mechanical) |
+| `Connector_PinHeader_2.54mm:PinHeader_1x03_P2.54mm_Vertical` / `_Horizontal` | `1,2,3` |
+| `Button_Switch_SMD:SW_SPDT_CK_JS102011SAQN` | `1,2,3` (+2 NPTH) |
+| `Connector_USB:USB_C_Receptacle_HRO_TYPE-C-31-M-12` | `A1 A4 A5 A6 A7 A8 A9 A12 B1 B4 B5 B6 B7 B8 B9 B12 S1` (`S1` ×4; +2 NPTH) |
 
 ---
 
-### Task 1: Curated KiCad Footprint Geometry Catalog & Attribution
+### Task 1: Vendored KiCad Footprints, S-expression Parser, and Catalog Corrections
 
-**Files:**
-- Create: `src/yuanmeng_mcp/catalog/data/footprints.json`
-- Create: `src/yuanmeng_mcp/catalog/data/LICENSES/KICAD_LIBRARIES_CC_BY_SA_4.0.md`
-- Modify: `src/yuanmeng_mcp/models/catalog.py`
-- Modify: `src/yuanmeng_mcp/catalog/loader.py`
-- Test: `tests/test_footprint_catalog.py`
+**Files:** Create `kicad/__init__.py`, `kicad/sexpr.py`, `kicad/footprint.py`, `catalog/data/kicad_footprints/**`, `catalog/data/LICENSES/KICAD_LIBRARIES_LICENSE.md`, `tests/conftest.py`, `tests/test_footprint_catalog.py`. Modify `models/catalog.py`, `catalog/loader.py`, `catalog/data/components.json`, `catalog/data/blocks/mcu_esp32s3_wroom_core.json`, `tests/test_catalog_integrity.py` (only where it pins the corrected values).
 
-**Interfaces:**
-- Consumes: `ComponentSpec` (`kicad_footprint_ref`, `footprint_pad_count`, `pins`, `courtyard_mm`) and `CatalogRepository` from M1
-- Produces:
-  - `PadGeometry(BaseModel)`: `pad_num: str`, `pad_type: Literal["smd", "thru_hole", "np_thru_hole"]`, `shape: Literal["rect", "roundrect", "circle", "oval"]`, `at_mm: tuple[float, float]`, `size_mm: tuple[float, float]`, `drill_mm: float | None = None`, `layers: list[str]`
-  - `FootprintGeometry(BaseModel)`: `kicad_footprint_ref: str`, `description: str`, `courtyard_mm: tuple[float, float]`, `pads: list[PadGeometry]`, `license: str = "CC-BY-SA-4.0 (KiCad Library Exception)"`
-  - `CatalogRepository.get_footprint(kicad_footprint_ref: str) -> FootprintGeometry`
-  - Extended `CatalogRepository.validate_integrity()` checking that every `ComponentSpec.kicad_footprint_ref` resolves in `footprints.json`, `len(fp.pads) == component.footprint_pad_count`, and `{p.pad_num for p in fp.pads} == {p.pin_num for p in component.pins}`.
+**Catalog corrections (each confirmed against the 8.0.9 listing and the part number):**
+1. `ti_tps56628dda`: the `DDA` suffix means the SO PowerPAD-8 package, so set `package="SO-8-PowerPAD"` and `kicad_footprint_ref="Package_SO:TI_SO-PowerPAD-8"` (`HTSSOP-8-1EP_*` does not exist at 8.0.9 and is the wrong package).
+2. `conn_xt30pw_m`: `kicad_footprint_ref="Connector_AMASS:AMASS_XT30PW-M_1x02_P2.50mm_Horizontal"`.
+3. `ind_3u3_3a_smd`: `kicad_footprint_ref="Inductor_SMD:L_Bourns-SRN4018"`.
+4. `conn_usbc_16p`: replace the 16 pins with the 17 official pad names. GND is `A1 A12 B1 B12`, VBUS is `A4 A9 B4 B9`, then `A5`/`B5` CC1/CC2, `A6`/`B6` D+, `A7`/`B7` D−, `A8`/`B8` SBU1/SBU2, and `S1` SHIELD (GND domain). Keep the existing pin names/types for the signals, and set `footprint_pad_count=17`. In `mcu_esp32s3_wroom_core.json` rewrite the references: the VBUS net becomes `J_USBC.A4 A9 B4 B9`, the GND net becomes `J_USBC.A1 A12 B1 B12 S1`, and the `VBUS_USB` port `pin_ref` becomes `J_USBC.A4`. SBU pins stay as M1 had them (check how M1 terminates them and keep that behaviour).
+5. Every component: set `courtyard_mm[0:2]` to the parsed `F.CrtYd` bbox size (width along local x, height along local y), rounded to 0.01. Keep `courtyard_mm[2]` (component height).
 
-- [ ] **Step 1: Write failing tests in `tests/test_footprint_catalog.py`**
+**Interfaces — Produces:**
+- `kicad/sexpr.py`: `SExpr = str | list["SExpr"]`, plus `parse_sexpr(text: str) -> SExpr` (quoted strings with `\"` escapes, raises `ValueError` on unbalanced parens or trailing tokens) and `dump_sexpr(node: SExpr, indent: int = 0) -> str` (quotes atoms that need it; one child list per line). Atoms keep their quotes stripped, and quoted atoms are a `QuotedStr(str)` subclass, so that `dump_sexpr` round-trips them quoted.
+- `models/catalog.py`:
+  - `PadGeometry`: `number: str` (`""` for unnamed), `pad_type: Literal["smd","thru_hole","np_thru_hole","connect"]`, `shape: str`, `at_mm: tuple[float,float]`, `angle_deg: float`, `size_mm: tuple[float,float]`, `drill_mm: float | None`, `layers: list[str]`.
+  - `FootprintGeometry`: `ref: str` (`"Lib:Name"`), `courtyard_bbox_mm: tuple[float,float,float,float]` (`xmin, ymin, xmax, ymax` in local KiCad y-down coordinates, from `F.CrtYd` lines/rects/arcs/polys), `pads: list[PadGeometry]`, `named_pad_numbers: frozenset[str]` (distinct non-empty numbers excluding `np_thru_hole`), `sha256: str`, `source_text: str`.
+- `kicad/footprint.py`: `parse_footprint(ref: str, text: str) -> FootprintGeometry`.
+- `catalog/loader.py`: `CatalogRepository.get_footprint(ref: str) -> FootprintGeometry` (lazily cached; raises `KeyError` for an unknown ref), `CatalogRepository.list_components() -> list[ComponentSpec]`. `validate_integrity()` gains checks, each reported as a string naming the component:
+  - the ref is listed in the manifest;
+  - the file hash equals the manifest;
+  - `named_pad_numbers == {p.pin_num for p in pins}`;
+  - `len(named_pad_numbers) == footprint_pad_count`;
+  - catalog courtyard x/y within `0.05` of the parsed bbox size.
+- `MANIFEST.json`: `{"kicad_library_tag": "8.0.9", "source": "<gitlab url>", "license_file": "LICENSES/KICAD_LIBRARIES_LICENSE.md", "footprints": {"<Lib:Name>": {"path": "<Lib>.pretty/<Name>.kicad_mod", "sha256": "<hex>"}}}`.
+- `tests/conftest.py` fixtures (session scope where pure):
+  - `catalog`;
+  - `kin` (the M1 demo: `RobotSpecInput(name="pet", target_length_mm=120, target_width_mm=80)`, `mg90s`, `lipo_2s_800mah_20c_xt30`, hip spacing `84 × 64`, thigh `45`, shin `48`);
+  - `circ_vert` and `circ_ra` (`ExpandedCircuit` from `compose_circuit` on `MANDATORY_BLOCKS` with vertical and `right_angle` headers, each asserted error-free);
+  - `MANDATORY_BLOCKS` constant importable from `tests/conftest.py`.
 
-```python
-from importlib import resources
-from yuanmeng_mcp.catalog.loader import CatalogRepository
-
-
-def test_every_catalog_component_has_matching_kicad_footprint_and_exact_pad_nums():
-    repo = CatalogRepository.load_default()
-    assert repo.validate_integrity() == []
-    for comp in repo.list_components():
-        fp = repo.get_footprint(comp.kicad_footprint_ref)
-        assert len(fp.pads) == comp.footprint_pad_count
-        assert {p.pad_num for p in fp.pads} == {p.pin_num for p in comp.pins}
-
-
-def test_kicad_cc_by_sa_license_attribution_file_is_packaged():
-    lic_text = (
-        resources.files("yuanmeng_mcp.catalog.data.LICENSES")
-        .joinpath("KICAD_LIBRARIES_CC_BY_SA_4.0.md")
-        .read_text(encoding="utf-8")
-    )
-    assert "CC-BY-SA 4.0" in lic_text
-    assert "KiCad" in lic_text
-```
-
-- [ ] **Step 2: Run test to verify it fails**
-
-Run: `uv run pytest tests/test_footprint_catalog.py -v`
-Expected: FAIL (`AttributeError` / missing `get_footprint` / missing `footprints.json`)
-
-- [ ] **Step 3: Add `PadGeometry`/`FootprintGeometry`, author `footprints.json` + license file, and extend `CatalogRepository`**
-
-Author accurate millimeter pad coordinates for all unique `kicad_footprint_ref` entries across the 33 components in `components.json` (including `ESP32-S3-WROOM-1` 41-pad castellation + central EPAD, `TSSOP-28` `PCA9685`, `HTSSOP-8-1EP` `TPS56628`, `SOT-23-6` `TPS562201`/`USBLC6`, `SOIC-8` `AO4407A`, `USB-C 16P` `A1_B12..S4`, `XT30PW-M`, `JST PH 2P`, `PinHeader 1x03 Vertical/Horizontal`, `SMA`/`SMB` `SS34`, `0603`/`0805`/`1206`/`SMD-Polymer`/`Inductors`/`Switches`). Add `KICAD_LIBRARIES_CC_BY_SA_4.0.md` and `CatalogRepository.get_footprint()` + `list_components()` + integrity cross-checks.
-
-- [ ] **Step 4: Run tests to verify they pass**
-
-Run: `uv run pytest tests/test_footprint_catalog.py tests/test_catalog_integrity.py -v`
-Expected: PASS
-
-- [ ] **Step 5: Commit**
-
-```bash
-git add src/yuanmeng_mcp/models/catalog.py src/yuanmeng_mcp/catalog/ tests/test_footprint_catalog.py
-git commit -m "feat(m2): add curated KiCad footprint geometry catalog with pad parity and CC-BY-SA attribution"
-```
+- [ ] **Step 1: Write failing tests** in `tests/test_footprint_catalog.py`:
+  - `test_parse_sexpr_roundtrip_and_errors`: `parse_sexpr('(a "b c" (d 1.5))')` equals `["a", "b c", ["d", "1.5"]]`; `dump_sexpr` → `parse_sexpr` round-trips; `parse_sexpr("(a (b)")` and `parse_sexpr("(a) b")` raise `ValueError`.
+  - `test_manifest_hashes_match_vendored_files`: 21 entries; every file exists and its SHA-256 matches.
+  - `test_every_component_pin_set_equals_official_named_pads`: `repo.validate_integrity() == []`; for every component `get_footprint(ref).named_pad_numbers == {p.pin_num ...}`.
+  - `test_multi_pad_pins_are_preserved`: ESP32 has 13 pads numbered `"41"`; USB-C has 4 pads `"S1"` and `named_pad_numbers` has 17 entries; TI_SO-PowerPAD-8 has 4 pads `"9"`.
+  - `test_corrected_catalog_refs`: the three refs in corrections 1–3 equal the new values.
+  - `test_license_file_is_verbatim_kicad_license`: the packaged license file contains `"CC-BY-SA 4.0"` and `"KiCad"`, and the manifest's `license_file` points to it.
+- [ ] **Step 2:** `uv run pytest tests/test_footprint_catalog.py -v` → FAIL (missing module).
+- [ ] **Step 3:** Copy the 21 files and the license verbatim (no edits, LF/CRLF untouched, binary copy). Write the manifest (hashes computed over the bytes). Implement the parser, the footprint parser and the loader additions. Apply corrections 1–5. Add `tests/conftest.py` and switch the existing tests' local `catalog`/`MANDATORY_BLOCKS` definitions to the shared fixtures only where that removes duplication without changing assertions.
+- [ ] **Step 4:** `uv run pytest -v` → all PASS (M1 tests included; the USB-C pin change must keep ERC clean).
+- [ ] **Step 5:** Commit `feat(m2): vendor pinned KiCad 8.0.9 footprints, add s-expr parser, correct catalog footprint refs and USB-C pads`.
 
 ---
 
-### Task 2: Semantic PCB Layout Solver, 3D Plug Keepouts, 4 mm Corridor & Ratsnest Check
+### Task 2: PCB Form Solver — Frame, Guards, Edge Parts, Holes, Mating Keepouts
 
-**Files:**
-- Create: `src/yuanmeng_mcp/solvers/pcb_form.py`
-- Test: `tests/test_pcb_form_solver.py`
+**Files:** Create `solvers/pcb_form.py`, `tests/test_pcb_form_solver.py`.
 
-**Interfaces:**
-- Consumes: `KinematicsPowerResult` (`body_envelope.pcb_cavity_max_mm`), `ExpandedCircuit`, `CatalogRepository` (`get_component`, `get_footprint`), `DiagnosticItem`
-- Produces:
-  - `EdgeSlot = Literal["front", "front_center", "front_left", "front_right", "rear", "rear_center", "rear_left", "rear_right", "left", "right"]`
-  - `PcbFormInput(BaseModel)`:
-    - `board_length_mm: float | None = Field(default=None, gt=0, allow_inf_nan=False)`
-    - `board_width_mm: float | None = Field(default=None, gt=0, allow_inf_nan=False)`
-    - `board_thickness_mm: float = Field(default=1.6, gt=0, allow_inf_nan=False)`
-    - `corner_radius_mm: float = Field(default=3.0, ge=0, allow_inf_nan=False)`
-    - `mounting_hole_dia_mm: float = Field(default=2.7, gt=0, allow_inf_nan=False)`
-    - `target_layers: Literal[2, 4] = 4`
-    - `edge_assignments: dict[str, EdgeSlot] = Field(default_factory=...)` (defaults: `usb_c="rear_center"`, `power_switch="rear_left"`, `battery_conn="rear_right"`, `servo_headers_left="left"`, `servo_headers_right="right"`, `esp32_antenna="front"`)
-  - `MountingHole(BaseModel)`: `id: str`, `x_mm: float`, `y_mm: float`, `drill_mm: float`, `keepout_radius_mm: float`
-  - `PlacedComponent(BaseModel)`: `refdes: str`, `local_ref: str`, `block_id: str`, `component_id: str`, `kicad_footprint_ref: str`, `value: str`, `procurement_ref: str`, `x_mm: float`, `y_mm: float`, `rotation_deg: float`, `side: Literal["top", "bottom"] = "top"`, `courtyard_mm: tuple[float, float, float]`, `zone: str`
-  - `MatingKeepoutBox(BaseModel)`: `refdes: str`, `label: str`, `min_xyz_mm: tuple[float, float, float]`, `max_xyz_mm: tuple[float, float, float]`, `direction: str`
-  - `KeepoutZone2D(BaseModel)`: `name: str`, `x_min_mm: float`, `y_min_mm: float`, `x_max_mm: float`, `y_max_mm: float`, `reason: str`
-  - `PowerCorridorReport(BaseModel)`: `rail_net: str`, `min_width_mm: float`, `passed: bool`, `corridor_rect_mm: tuple[float, float, float, float]`
-  - `PcbFormResult(BaseModel)`:
-    - `board_length_mm: float`, `board_width_mm: float`, `board_thickness_mm: float`, `corner_radius_mm: float`, `target_layers: Literal[2, 4]`
-    - `cavity_max_mm: tuple[float, float]`
-    - `mounting_holes: list[MountingHole]`
-    - `placements: list[PlacedComponent]`
-    - `antenna_keepout: KeepoutZone2D`
-    - `mating_keepouts: list[MatingKeepoutBox]`
-    - `power_corridors: list[PowerCorridorReport]`
-    - `pca9685_rotation_deg: float`, `ratsnest_crossings: int`
-    - `courtyard_area_ratio: float`
-    - `kicad_pcb_disclaimer: str` (explicit Spec B8 note: no `.kicad_sch` back-annotation)
-    - `verification_banner: str`
-    - `errors: list[DiagnosticItem]`, `warnings: list[DiagnosticItem]`
-  - `solve_pcb_form(inp: PcbFormInput, kinematics: KinematicsPowerResult | None, circuit: ExpandedCircuit | None, catalog: CatalogRepository, circuit_stage_status: str = "valid") -> PcbFormResult`
+**Interfaces — Consumes:** `KinematicsPowerResult`, `ExpandedCircuit`, `CatalogRepository.get_component/get_footprint`, `DiagnosticItem`.
 
-- [ ] **Step 1: Write failing tests in `tests/test_pcb_form_solver.py`**
+**Produces** (all `BaseModel`, in `solvers/pcb_form.py`):
+- `EdgeSlot = Literal["front","front_left","front_center","front_right","rear","rear_left","rear_center","rear_right","left","right"]`. Bare `"front"`/`"rear"` mean `*_center`.
+- `PcbFormInput`:
+  - `board_length_mm: float | None` and `board_width_mm: float | None` (each `Field(default=None, gt=0, allow_inf_nan=False)`; `None` = use the cavity maximum);
+  - `board_thickness_mm=1.6`, `corner_radius_mm=3.0` (`ge=0`), `mounting_hole_dia_mm=2.7`, `target_layers: Literal[2,4]=2`;
+  - `edge_assignments: dict[str, EdgeSlot]`, merged over the defaults `{"usb_c":"rear_center","power_switch":"rear_left","battery_conn":"rear_right","servo_headers_left":"left","servo_headers_right":"right","esp32_antenna":"front"}`. An unknown key → `INVALID_INPUT`.
+- `MountingHole(id, x_mm, y_mm, drill_mm, keepout_radius_mm)`.
+- `PlacedComponent`:
+  - `refdes`, `local_ref`, `block_id`, `component_id`, `kicad_footprint_ref`, `value`, `procurement_ref`;
+  - `x_mm`, `y_mm` (footprint origin), `rotation_deg`, `side: Literal["top"]="top"`;
+  - `courtyard_board_mm: tuple[float,float,float,float]` (board-frame AABB after rotation), `height_mm: float`, `zone: str`.
+- `MatingKeepoutBox(refdes, label, min_xyz_mm, max_xyz_mm, direction: Literal["+Z","edge_outward"])`.
+- `KeepoutZone2D(name, x_min_mm, y_min_mm, x_max_mm, y_max_mm, reason)`.
+- `PowerCorridorReport(rail_net, min_width_mm, passed, corridor_rect_mm)`.
+- `PcbFormResult`:
+  - board: `board_length_mm`, `board_width_mm`, `board_thickness_mm`, `corner_radius_mm`, `target_layers`, `cavity_max_mm`;
+  - layout: `mounting_holes`, `placements`, `antenna_keepout: KeepoutZone2D | None`, `mating_keepouts`, `power_corridors` (empty until Task 3);
+  - checks: `pca9685_rotation_deg: float = 0.0`, `ratsnest_crossings: int = 0`, `courtyard_area_ratio: float = 0.0`;
+  - disclosure: `kicad_pcb_disclaimer`, `verification_banner` (copied from the circuit stage's banner text, built with M1's `_build_verification_banner` equivalent from `circuit.verification_statuses`);
+  - `errors`, `warnings`.
+- `solve_pcb_form(inp: PcbFormInput, kinematics: KinematicsPowerResult | None, circuit: ExpandedCircuit | None, catalog: CatalogRepository, circuit_stage_status: str = "valid") -> PcbFormResult`. Never raises for user input. On any error it returns a result with an empty `placements` list.
+- Helper `footprint_board_aabb(fp: FootprintGeometry, x_mm: float, y_mm: float, rotation_deg: float) -> tuple[float,float,float,float]`, which rotates the four courtyard corners using the global frame rule (`(px,-py)` then CCW).
 
-```python
-from yuanmeng_mcp.catalog.loader import CatalogRepository
-from yuanmeng_mcp.models.project import RobotSpecInput
-from yuanmeng_mcp.solvers.circuit import CircuitComposeInput, compose_circuit
-from yuanmeng_mcp.solvers.kinematics import KinematicsInput, solve_kinematics_and_power
-from yuanmeng_mcp.solvers.pcb_form import PcbFormInput, solve_pcb_form
+**Behaviour in this task:**
+- **Guards, in this order:**
+  1. `kinematics` or `circuit` is `None`, or `circuit_stage_status != "valid"` → `UPSTREAM_STAGE_INVALID` (`field` names the stage: `kinematics_power` or `circuit`).
+  2. Size above the cavity → `BOARD_EXCEEDS_CAVITY`.
+  3. Two edge-exclusive groups resolve to the same slot, or a rear/front part is sent to `left`/`right` while a servo bank is there → `EDGE_CONFLICT`, with a suggestion listing the free slots.
+- **Edge-part recognition** by `local_ref` in the circuit: `J_USBC` (usb_c), `SW_PWR` (power_switch), the battery connector component in `power_input_2s_usb_iso` (battery_conn: `conn_xt30pw_m` or `conn_ph20_2p`), `J_SRV_L0..3` (left bank), `J_SRV_R0..3` (right bank), and the ESP32 module. Check the actual local refs in the block JSON files and use those; record them as module constants.
+- **Placement:**
+  - holes at the 4 corners;
+  - rear parts flush at `X≈0` in their slot thirds (left third = high Y);
+  - each servo bank spread along X in the middle 60% of its side edge, pin row parallel to the edge, `+Z` headers inset so the courtyard touches the edge, right-angle headers rotated so the plug opens outward;
+  - the ESP32 at the antenna edge with the antenna end flush and the 15 × 6 keepout zone beyond the module body inside the board.
+  - Choose rotations from {0, 90, 180, 270} so that `edge_outward` parts face their edge.
+- **Mating keepouts** for every placed part with `mating_keepout_mm`, following the Global Constraints rule; `label` = refdes.
 
-
-def test_stale_or_missing_upstream_returns_upstream_stage_invalid(tmp_path):
-    # Review Focus #1
-    catalog = CatalogRepository.load_default()
-    res = solve_pcb_form(PcbFormInput(), None, None, catalog)
-    assert any(e.code == "UPSTREAM_STAGE_INVALID" for e in res.errors)
-
-
-def test_default_pcb_form_fits_cavity_has_zero_overlaps_and_4mm_corridors(tmp_path):
-    # Happy path: fits inside pcb_cavity_max_mm, 0 courtyard overlaps, 4 M2.5 holes,
-    # both L/R 4mm power corridors pass, antenna keepout present, 8 servo mating keepouts (+Z >= 15mm)
-    ...
-    assert res.errors == []
-    assert res.board_length_mm <= kin.body_envelope.pcb_cavity_max_mm[0]
-    assert res.board_width_mm <= kin.body_envelope.pcb_cavity_max_mm[1]
-    assert len(res.mounting_holes) == 4
-    assert all(c.passed and c.min_width_mm >= 4.0 for c in res.power_corridors)
-    servo_keepouts = [k for k in res.mating_keepouts if k.label.startswith("J_SRV")]
-    assert len(servo_keepouts) == 8
-    assert max(k.max_xyz_mm[2] for k in servo_keepouts) >= 15.0
-
-
-def test_edge_conflict_usb_on_left_and_oversize_board_rejected(tmp_path):
-    # Review Focus #2 & Spec B6 negative test
-    res_conflict = solve_pcb_form(
-        PcbFormInput(edge_assignments={"usb_c": "left"}), kin, circ, catalog
-    )
-    assert any(e.code == "EDGE_CONFLICT" for e in res_conflict.errors)
-
-    res_big = solve_pcb_form(
-        PcbFormInput(board_length_mm=kin.body_envelope.pcb_cavity_max_mm[0] + 10.0),
-        kin, circ, catalog,
-    )
-    assert any(e.code == "BOARD_EXCEEDS_CAVITY" for e in res_big.errors)
-
-
-def test_right_angle_headers_drop_z_keepout_and_shift_outward(tmp_path):
-    # Review Focus #4
-    circ_ra = compose_circuit(
-        CircuitComposeInput(
-            block_ids=MANDATORY_BLOCKS,
-            block_params={"servo_pca9685_8ch_split": {"header_orientation": "right_angle"}},
-        ),
-        kin, catalog, tmp_path,
-    ).circuit
-    res_ra = solve_pcb_form(PcbFormInput(), kin, circ_ra, catalog)
-    assert res_ra.errors == []
-    servo_keepouts = [k for k in res_ra.mating_keepouts if k.label.startswith("J_SRV")]
-    assert max(k.max_xyz_mm[2] for k in servo_keepouts) <= 5.5  # 1.6mm board + ~3.6mm RA plug
-    assert any(k.min_xyz_mm[1] < 0.0 or k.max_xyz_mm[1] > res_ra.board_width_mm for k in servo_keepouts)
-```
-
-- [ ] **Step 2: Run tests to verify they fail**
-
-Run: `uv run pytest tests/test_pcb_form_solver.py -v`
-Expected: FAIL (`ModuleNotFoundError: No module named 'yuanmeng_mcp.solvers.pcb_form'`)
-
-- [ ] **Step 3: Implement `src/yuanmeng_mcp/solvers/pcb_form.py`**
-
-Implement deterministic board coordinate system (`X` along length `0..L` front=`L`, rear=`0`; `Y` along width `0..W` right=`0`, left=`W`, board top face `Z = board_thickness_mm`):
-- Upstream guard checking `kinematics`, `circuit`, and `circuit_stage_status == "valid"`.
-- Edge conflict checker preventing multiple edge-exclusive groups on the same edge slot (specifically catching `usb_c` on `"left"`/`"right"` occupied by servo banks, or colliding `"rear_*"` slots).
-- Deterministic zone placement: 4 corner M2.5 holes -> rear connectors (`usb_c`, `power_switch`, `battery_conn`, respecting `"rear_center"` / `"rear_right"` / `"rear_left"` shifts cleanly!) -> left/right 4-servo header banks -> `ESP32-S3` at `esp32_antenna` edge with `15.0 × 6.0 mm` keepout -> left/right servo Buck blocks inboard of servo headers -> `PCA9685` centered with `0°/90°/180°/270°` ratsnest crossing minimization -> remaining block components packed in non-overlapping shelf rows inside interior free zones.
-- Strict pairwise 2D courtyard & mounting-hole & antenna-keepout AABB overlap verification (`COURTYARD_OVERLAP`).
-- Exact 3D `MatingKeepoutBox` generation for every component with `mating_keepout_mm` (rotating plug boxes by component orientation).
-- `>= 4.0 mm` clear corridor validation from each servo Buck output cap to its 4-servo header bank (`POWER_CORRIDOR_BLOCKED`), plus density ratio warning (`< 2.0` for 2-layer, `< 1.5` for 4-layer).
-
-- [ ] **Step 4: Run tests to verify they pass**
-
-Run: `uv run pytest tests/test_pcb_form_solver.py -v`
-Expected: PASS
-
-- [ ] **Step 5: Commit**
-
-```bash
-git add src/yuanmeng_mcp/solvers/pcb_form.py tests/test_pcb_form_solver.py
-git commit -m "feat(m2): implement semantic PCB form solver with 3D keepouts, 4mm corridors, and edge checks"
-```
+- [ ] **Step 1: Write failing tests** (fixtures from `conftest.py`):
+  - `test_missing_or_stale_upstream_returns_upstream_stage_invalid`: `solve_pcb_form(PcbFormInput(), None, None, catalog)` and `solve_pcb_form(PcbFormInput(), kin, circ_vert, catalog, circuit_stage_status="stale")` both contain `UPSTREAM_STAGE_INVALID` and no placements.
+  - `test_edge_conflict_and_oversize_rejected`: `edge_assignments={"usb_c":"left"}` → `EDGE_CONFLICT`; `board_length_mm=cavity[0]+10` → `BOARD_EXCEEDS_CAVITY`; `PcbFormInput(board_width_mm=float("nan"))` raises `ValidationError`.
+  - `test_edge_parts_holes_and_vertical_keepouts`: no errors; 4 holes, each centre `4.0` from two edges; USB-C AABB touches `X<=0.5`; all 4 `J_SRV_L*` AABBs touch `Y>=W-0.5` and all `J_SRV_R*` touch `Y<=0.5`; 8 `J_SRV` keepouts with `max_z >= 1.6 + 15.0`; the antenna keepout lies inside the board and touches `X=L`.
+  - `test_right_angle_headers_drop_z_and_extend_outward` (with `circ_ra`): no errors; all 8 servo keepouts `max_z <= 5.5`; every left one has `max_y > W`, every right one has `min_y < 0`.
+  - `test_footprint_board_aabb_rotation_convention`: a footprint whose courtyard bbox is local `(-1,-2,3,4)`, placed at `(10,20)` with rotation 0, maps to `(9,16,13,22)`; with 90° it maps to `(8,19,14,23)`.
+- [ ] **Step 2:** run → FAIL (module missing).
+- [ ] **Step 3:** implement.
+- [ ] **Step 4:** `uv run pytest tests/test_pcb_form_solver.py -v` → PASS.
+- [ ] **Step 5:** Commit `feat(m2): pcb form solver frame, upstream/cavity/edge guards, edge placement and mating keepouts`.
 
 ---
 
-### Task 3: Pure-Python KiCad 8+ `.kicad_pcb` Exporter & S-Expression Structural Validator
+### Task 3: PCB Form Solver — Interior Packing, Overlap Checks, Corridors, PCA9685 Orientation, Density
 
-**Files:**
-- Create: `src/yuanmeng_mcp/exporters/__init__.py`
-- Create: `src/yuanmeng_mcp/exporters/kicad_pcb.py`
-- Test: `tests/test_kicad_pcb_exporter.py`
+**Files:** Modify `solvers/pcb_form.py`, `tests/test_pcb_form_solver.py`.
 
-**Interfaces:**
-- Consumes: `PcbFormResult` (Task 2), `ExpandedCircuit` (M1), `CatalogRepository` (`get_footprint`, Task 1)
-- Produces:
-  - `export_kicad_pcb(pcb: PcbFormResult, circuit: ExpandedCircuit, catalog: CatalogRepository, output_path: Path) -> Path` (writes UTF-8 KiCad 8+ `(version 20240108)` `.kicad_pcb` with deterministic UUIDs, standard layer table including `In1.Cu`/`In2.Cu` when `target_layers == 4`, all `(net idx name)` entries, closed rounded `Edge.Cuts` outline, 4 M2.5 mounting-hole footprints, and every placed component footprint with `(property "Reference" ...)`, `(property "Value" ...)`, `(property "LCSC" ...)`, `F.CrtYd` rect, and pad `(net idx name)` bindings)
-  - `validate_kicad_pcb_text(content: str, expected_refdes: set[str], expected_nets: set[str]) -> list[str]` (pure-Python S-expression tokenizer/parser checking balanced parens, root `kicad_pcb`, `Edge.Cuts` segments forming closed outline, 100% expected RefDes presence, 100% expected net coverage across pads, and zero undefined net indices).
+**Behaviour:**
+- **Interior placement order:**
+  1. left servo buck block parts inboard of the left bank, and right likewise;
+  2. `C_OUT_SOLID_L`/`R` nearest their bank;
+  3. the PCA9685 centred between the banks;
+  4. the remaining parts packed by block into shelf rows in free space, inside keepouts and the hole keepout circles (treated as squares).
+- If the board was not given explicitly and packing fails, grow the board toward the cavity maximum in 2 mm steps. If it still fails, report `PCB_PACKING_FAILED` (error) naming the unplaced refdes.
+- **`COURTYARD_OVERLAP`** (error): any pair of placement AABBs, or an AABB against a hole keepout square or the antenna zone, intersecting by more than `0.01 mm`. Also check that no AABB leaves the board outline (`OUT_OF_BOARD`), except `edge_outward` parts, which may overhang their own edge by at most their courtyard depth beyond the body.
+- **Corridors:** for each side, the axis-aligned rectangle spanning the bulk cap centre to the far end of its bank, measured across the clear width perpendicular to the current flow, excluding parts belonging to the same rail net path (the bank, the bulk cap, the buck output inductor). `passed = min_width_mm >= 4.0`; on failure raise `POWER_CORRIDOR_BLOCKED` (error).
+- **PCA9685 rotation:** try 0/90/180/270 and count segment crossings between straight lines from each `LEDn` output pin pad to its servo header signal pin. Keep the minimum; on ties keep the lowest angle. Store `pca9685_rotation_deg` and `ratsnest_crossings`. Recompute placements of its block parts after rotating.
+- **Density:** `courtyard_area_ratio = board area / sum of courtyard AABB areas`; warn `PCB_DENSITY_HIGH` per Global Constraints.
 
-- [ ] **Step 1: Write failing tests in `tests/test_kicad_pcb_exporter.py`**
-
-```python
-from pathlib import Path
-from yuanmeng_mcp.exporters.kicad_pcb import export_kicad_pcb, validate_kicad_pcb_text
-
-
-def test_export_kicad_pcb_produces_valid_sexpr_with_full_net_and_pad_coverage(tmp_path: Path):
-    # Review Focus #3: every component, every net, every connected pin pad mapped cleanly
-    out = export_kicad_pcb(pcb, circuit, catalog, tmp_path / "board.kicad_pcb")
-    text = out.read_text(encoding="utf-8")
-    issues = validate_kicad_pcb_text(
-        text,
-        expected_refdes={c.refdes for c in circuit.components},
-        expected_nets={n.name for n in circuit.nets},
-    )
-    assert issues == []
-    assert '(version 20240108)' in text
-    assert '(layer "Edge.Cuts")' in text
-    assert '(property "LCSC"' in text
-    assert '(44 "Edge.Cuts" user)' in text
-
-
-def test_validate_kicad_pcb_catches_unbalanced_parens_and_missing_net():
-    issues = validate_kicad_pcb_text("(kicad_pcb (net 0 \"\")", {"U1"}, {"+3V3"})
-    assert len(issues) > 0
-```
-
-- [ ] **Step 2: Run tests to verify they fail**
-
-Run: `uv run pytest tests/test_kicad_pcb_exporter.py -v`
-Expected: FAIL (`ModuleNotFoundError: No module named 'yuanmeng_mcp.exporters'`)
-
-- [ ] **Step 3: Implement `src/yuanmeng_mcp/exporters/__init__.py` and `src/yuanmeng_mcp/exporters/kicad_pcb.py`**
-
-Implement deterministic KiCad 8+ coordinate mapping (KiCad PCB Y-axis points downward: `kicad_y = pcb.board_width_mm - y_mm`, offset to clean `(100.0, 100.0)` sheet origin), deterministic UUID5 generation per element (guarantees byte-identical output on repeated calls!), exact `pin_num` lookup from `circuit.pin_rows` so multi-pad pins (`ESP32` pins `1`/`40`/`41`, `AO4407A` `1..8`, `USB-C` `S1..S4`) bind every single pad to its exact `(net idx name)`, rounded corner arcs (`gr_arc`) + straight edges (`gr_line`) on `Edge.Cuts`, 4 NPTH mounting hole footprints, and the S-expression structural validator.
-
-- [ ] **Step 4: Run tests to verify they pass**
-
-Run: `uv run pytest tests/test_kicad_pcb_exporter.py -v`
-Expected: PASS
-
-- [ ] **Step 5: Commit**
-
-```bash
-git add src/yuanmeng_mcp/exporters/__init__.py src/yuanmeng_mcp/exporters/kicad_pcb.py tests/test_kicad_pcb_exporter.py
-git commit -m "feat(m2): add pure-Python KiCad 8+ .kicad_pcb exporter and S-expression validator"
-```
+- [ ] **Step 1: Add failing tests:**
+  - `test_default_layout_places_every_component_without_overlap`: no errors; `{p.refdes} == {c.refdes for c in circ_vert.components}`; pairwise AABB intersection ≤ 0.01; every AABB clears hole squares and the antenna zone; board ≤ cavity.
+  - `test_power_corridors_pass_at_4mm`: 2 reports, both `passed` with `min_width_mm >= 4.0`.
+  - `test_pca9685_rotation_is_minimum_crossing_and_deterministic`: two solves give identical `model_dump()`; `pca9685_rotation_deg in {0,90,180,270}`.
+  - `test_density_warning_on_tiny_board`: a board of 60 × 30 inside the cavity → either a `PCB_PACKING_FAILED` error or a `PCB_DENSITY_HIGH` warning, never an exception.
+- [ ] **Step 2:** run → FAIL.  **Step 3:** implement.  **Step 4:** `uv run pytest tests/test_pcb_form_solver.py -v` → PASS.
+- [ ] **Step 5:** Commit `feat(m2): interior packing, courtyard/out-of-board checks, 4mm power corridors, PCA9685 orientation and density`.
 
 ---
 
-### Task 4: `build123d` 3D PCB Assembly Exporter (`pcb_assembly.step` & `pcb_assembly.glb`)
+### Task 4: Pure-Python KiCad 8 `.kicad_pcb` Exporter and Structural Validator
 
-**Files:**
-- Modify: `pyproject.toml` (add `build123d>=0.14.0`)
-- Modify: `README.md` (note `build123d`/`OCP` initial download size & M2 artifacts)
-- Create: `src/yuanmeng_mcp/exporters/pcb_3d.py`
-- Test: `tests/test_pcb_3d_exporter.py`
+**Files:** Create `exporters/__init__.py`, `exporters/kicad_pcb.py`, `tests/test_kicad_pcb_exporter.py`.
 
-**Interfaces:**
-- Consumes: `PcbFormResult` (Task 2)
-- Produces:
-  - `Pcb3DExportResult(BaseModel)`: `step_path: str`, `glb_path: str`, `overall_bbox_mm: tuple[float, float, float]`, `max_z_mm: float`, `part_count: int`
-  - `export_pcb_3d(pcb: PcbFormResult, output_dir: Path) -> Pcb3DExportResult`:
-    - Wraps `build123d` import and CAD export inside a stdout-suppression/redirection context (`contextlib.redirect_stdout(sys.stderr)` so ZERO bytes ever leak onto MCP `stdout`!).
-    - Builds `1.6 mm` FR4 green substrate with corner fillets (`corner_radius_mm`) and 4 subtracted M2.5 mounting holes.
-    - Builds labeled, color-coded parametric 3D bodies for all placed components (`ESP32-S3` metallic shield + PCB antenna section, `USB-C` shell, `XT30`/`PH2.0` housing, 8× vertical or right-angle `1x3P` headers with pins, shielded inductors, polymer bulk caps, switches, ICs, SMD passives) using each placement's exact `(x_mm, y_mm, rotation_deg, courtyard_mm)`.
-    - Exports `output_dir / "pcb_assembly.step"` (`export_step`) and `output_dir / "pcb_assembly.glb"` (`export_gltf(..., binary=True, linear_deflection=0.05, angular_deflection=0.2)`).
+**Produces:**
+- `export_kicad_pcb(pcb: PcbFormResult, circuit: ExpandedCircuit, catalog: CatalogRepository, output_path: Path) -> Path`: writes UTF-8 and returns the path.
+- `validate_kicad_pcb_text(content: str, expected_refdes: set[str], expected_pad_nets: dict[tuple[str,str], str]) -> list[str]`, where the dict key is `(refdes, pad_number)` and the value is the net name.
 
-- [ ] **Step 1: Add `build123d>=0.14.0` to `pyproject.toml`, run `uv sync --dev`, and write failing tests in `tests/test_pcb_3d_exporter.py`**
+**Output contract:**
+- Root header: `(kicad_pcb (version 20240108) (generator "yuanmeng_mcp") (generator_version "0.2") (general (thickness 1.6) (legacy_teardrops no)) (paper "A4")`.
+- Layer table: the standard KiCad 8 table. `(0 "F.Cu" signal)` and `(31 "B.Cu" signal)`, plus `(1 "In1.Cu" signal)` and `(2 "In2.Cu" signal)` when `target_layers == 4`. Include `(44 "Edge.Cuts" user)` and the F/B `SilkS`/`Mask`/`Paste`/`CrtYd`/`Fab` layers.
+- `(net 0 "")`, then one `(net i "name")` per circuit net, sorted by name.
+- `Edge.Cuts`: a closed outline of 4 `gr_line` plus 4 `gr_arc` at the corners (or 4 `gr_line` when `corner_radius_mm == 0`).
+- 4 mounting holes as `(footprint "MountingHole:MountingHole_2.7mm_M2.5"` footprints with one `np_thru_hole circle` pad of `drill = drill_mm`.
+- **Component footprints**, one per placement, built from the vendored `source_text`:
+  - set `(at kx ky rot)` and `(layer "F.Cu")`;
+  - replace the `Reference`/`Value` property values and add `(property "LCSC" "<procurement_ref>")`;
+  - drop `fp_text` user items, `version`, `generator` and `generator_version`;
+  - keep graphics and `model` verbatim;
+  - set each pad's angle to absolute (local + rot) and add `(net i "name")` to every pad whose number is a connected pin (from `circuit.pin_rows`); unnamed pads and NPTH get no net;
+  - give every element a deterministic `uuid5(NAMESPACE_URL, "yuanmeng:" + path)`.
+- Byte-identical output on repeated calls with the same input.
+- **Validator** (reuses `parse_sexpr`): root is `kicad_pcb`; balanced; the Edge.Cuts endpoints form one closed loop (tolerance 0.001); every expected refdes is present exactly once; every `(refdes, pad)` in `expected_pad_nets` binds to exactly that net on every pad with that number; every pad net index is declared.
 
-```python
-import contextlib
-import io
-from pathlib import Path
-from yuanmeng_mcp.exporters.pcb_3d import export_pcb_3d
-
-
-def test_export_pcb_3d_writes_valid_step_glb_and_keeps_stdout_clean(tmp_path: Path):
-    out_buf = io.StringIO()
-    with contextlib.redirect_stdout(out_buf):
-        res = export_pcb_3d(pcb_vert, tmp_path)
-    assert out_buf.getvalue() == ""
-    step_file = Path(res.step_path)
-    glb_file = Path(res.glb_path)
-    assert step_file.exists() and step_file.stat().st_size > 5000
-    assert "ISO-10303-21;" in step_file.read_text(encoding="utf-8", errors="ignore")[:200]
-    assert glb_file.exists() and glb_file.stat().st_size > 2000
-    assert glb_file.read_bytes()[:4] == b"glTF"
-
-
-def test_right_angle_headers_reduce_3d_pcb_max_z_height(tmp_path: Path):
-    # Review Focus #4
-    res_vert = export_pcb_3d(pcb_vert, tmp_path / "vert")
-    res_ra = export_pcb_3d(pcb_ra, tmp_path / "ra")
-    assert res_ra.max_z_mm < res_vert.max_z_mm
-```
-
-- [ ] **Step 2: Run tests to verify they fail**
-
-Run: `uv run pytest tests/test_pcb_3d_exporter.py -v`
-Expected: FAIL (`ModuleNotFoundError: No module named 'yuanmeng_mcp.exporters.pcb_3d'`)
-
-- [ ] **Step 3: Implement `src/yuanmeng_mcp/exporters/pcb_3d.py` and update `README.md`**
-
-Implement `export_pcb_3d` with lazy `build123d` import wrapped in `redirect_stdout(sys.stderr)`, green FR4 substrate + mounting holes + clean parametric bodies for every placed component category, exporting both STEP and binary GLB cleanly (ensuring `export_step` and `export_gltf` work cleanly on Chinese Windows paths such as `E:\圆梦\projects\...` — test UTF-8 path handling explicitly; if OCC C++ writer chokes on non-ASCII Windows paths, write to an ASCII temp file via `tempfile.TemporaryDirectory` and move atomically via `shutil.move`!).
-
-- [ ] **Step 4: Run tests to verify they pass**
-
-Run: `uv run pytest tests/test_pcb_3d_exporter.py -v`
-Expected: PASS
-
-- [ ] **Step 5: Commit**
-
-```bash
-git add pyproject.toml README.md src/yuanmeng_mcp/exporters/pcb_3d.py tests/test_pcb_3d_exporter.py
-git commit -m "feat(m2): add build123d 3D PCB STEP/GLB exporter with stdout isolation"
-```
+- [ ] **Step 1: Failing tests:**
+  - `test_export_has_full_pad_net_coverage` (uses the Task 3 default `pcb` built from the fixtures): `validate_kicad_pcb_text(text, refdes_set, pad_nets_from_pin_rows) == []`; text contains `(version 20240108)`, `(44 "Edge.Cuts" user)`, `(property "LCSC"`; ESP32 pad `"41"` occurs 13 times, all with the `GND` net.
+  - `test_export_is_deterministic`: two exports are byte-equal.
+  - `test_kicad_coordinates_flip_y`: for the USB-C placement, the parsed `(at kx ky rot)` equals `(100+x, 100+W-y, rot)` within 1e-6.
+  - `test_four_layer_table`: `target_layers=4` → `In1.Cu` and `In2.Cu` are present; the default has neither.
+  - `test_validator_catches_errors`: an unbalanced paren, a missing refdes, a wrong pad net and an open outline each produce at least one issue.
+- [ ] **Step 2:** FAIL.  **Step 3:** implement.  **Step 4:** PASS.
+- [ ] **Step 5:** Commit `feat(m2): pure-Python KiCad 8 .kicad_pcb exporter embedding vendored footprints, with structural validator`.
 
 ---
 
-### Task 5: Wire `pcb_form_solve` into MCP Server, Workflow Guide & Full M1+M2 Live E2E Tests
+### Task 5: `build123d` PCB 3D Exporter (STEP + GLB)
 
-**Files:**
-- Modify: `src/yuanmeng_mcp/workflow/workflow_guide.md`
-- Modify: `src/yuanmeng_mcp/server.py`
-- Modify: `tests/test_mcp_server_e2e.py`
+**Files:** Modify `pyproject.toml` (`build123d>=0.14.0`) and `README.md`. Create `exporters/pcb_3d.py` and `tests/test_pcb_3d_exporter.py`.
 
-**Interfaces:**
-- Consumes: `solve_pcb_form` (Task 2), `export_kicad_pcb` (Task 3), `export_pcb_3d` (Task 4), `ProjectStore` (M1)
-- Produces:
-  - `YuanmengService.pcb_form_solve(project_id: str, board_length_mm: float | None = None, board_width_mm: float | None = None, corner_radius_mm: float = 3.0, mounting_hole_dia_mm: float = 2.7, target_layers: int = 4, edge_assignments: dict[str, str] | None = None) -> dict[str, Any]`
-    - Validates `project_id` and `PcbFormInput` BEFORE mutating `"pcb_form"` (returning `INVALID_INPUT` cleanly on malformed inputs).
-    - Reconstructs upstream `kinematics_power` & `circuit` (passing `circuit_stage_status` so stale/failed/empty upstream returns `UPSTREAM_STAGE_INVALID`).
-    - When `solve_pcb_form` has zero errors, writes `artifacts/pcb/pcb_layout.json`, `board.kicad_pcb`, `pcb_assembly.step`, and `pcb_assembly.glb`, persists `"pcb_form"` stage in `ProjectStore` (staling `"mech_assembly"` / `"preview_export"` if populated), and returns structured summary including `artifact_paths`, `mating_keepouts`, `power_corridors`, `kicad_pcb_disclaimer`, `verification_banner`, `errors`, `warnings`.
-  - MCP Tool `pcb_form_solve` registered on `create_mcp_server(...)`.
-  - Updated `workflow_guide.md` (`catalog_query -> kinematics_and_power_solve -> circuit_compose -> pcb_form_solve`, edge-conflict & vertical/right-angle header repair rules, `.kicad_pcb` disclaimer).
+**Produces:**
+- `Pcb3DExportResult(step_path: str, glb_path: str, overall_bbox_mm: tuple[float,float,float], max_z_mm: float, part_count: int)`.
+- `export_pcb_3d(pcb: PcbFormResult, output_dir: Path) -> Pcb3DExportResult`.
 
-- [ ] **Step 1: Add failing M1+M2 E2E & live `stdio` subprocess tests to `tests/test_mcp_server_e2e.py`**
+**Behaviour:**
+- `build123d` is imported inside the function.
+- The board is a 1.6 mm box at the corners with fillets of `corner_radius_mm` and 4 holes.
+- Each placement becomes a simple labelled box: its board AABB footprint, `height_mm` tall, sitting on the top face. Pin headers become a box plus pin stubs. Right-angle headers become a low box plus horizontal pins pointing toward their edge. The ESP32 becomes a shield box plus a thinner antenna section.
+- Mating keepouts are not part of the solid export.
+- Export with `export_step` and `export_gltf(..., binary=True)`. If the OCC writers fail on a non-ASCII path, write into `tempfile.TemporaryDirectory()` and `shutil.move` the files.
+- `max_z_mm` = top of the tallest body.
 
-Add tests covering:
-- `test_m1_m2_e2e_usb_edge_linkage_and_left_edge_conflict(tmp_path)`:
-  1. Run `kinematics_and_power_solve` + `circuit_compose` + `pcb_form_solve` (default `usb_c="rear_center"`) -> valid, all 4 PCB artifacts exist (`board.kicad_pcb`, `pcb_assembly.step`, `pcb_assembly.glb`, `pcb_layout.json`), `kicad_pcb_disclaimer` present.
-  2. Positive linkage (Spec B6): move `usb_c` from `"rear_center"` to `"rear_right"` (swapping `battery_conn` to `"rear_center"`) -> succeeds with updated USB-C X/Y placement and incremented `revision == 2`.
-  3. Negative test (Spec B6): attempt `usb_c="left"` -> returns `EDGE_CONFLICT` error.
-  4. Upstream stale test (Review Focus #1): upgrade servo `mg90s -> mg92b` in `kinematics_and_power_solve` -> `project_status` marks BOTH `circuit` and `pcb_form` `"stale"`, and calling `pcb_form_solve` before re-running `circuit_compose` returns `UPSTREAM_STAGE_INVALID`.
-- Extend `test_mcp_stdio_subprocess_emits_only_valid_jsonrpc_on_stdout` (Review Focus #5, without `PYTHONUTF8=1`): add a live `tools/call` for `pcb_form_solve` over `stdio`, verifying zero stray OpenCascade/`build123d` bytes on `stdout` and verifying `board.kicad_pcb`, `pcb_assembly.step`, and `pcb_assembly.glb` are created on disk!
-
-- [ ] **Step 2: Run tests to verify they fail**
-
-Run: `uv run pytest tests/test_mcp_server_e2e.py -v`
-Expected: FAIL (`AttributeError: 'YuanmengService' object has no attribute 'pcb_form_solve'`)
-
-- [ ] **Step 3: Update `workflow_guide.md` and implement `pcb_form_solve` in `src/yuanmeng_mcp/server.py`**
-
-Wire `pcb_form_solve` cleanly into `YuanmengService` and `create_mcp_server`, ensuring all errors are structured `DiagnosticItem` payloads, `board.kicad_pcb` + STEP + GLB + `pcb_layout.json` are written atomically in UTF-8, and `workflow_guide.md` stays single-source for `instructions` and `design_robot`.
-
-- [ ] **Step 4: Run full test suite & wheel cleanliness check**
-
-Run: `uv run pytest -v`
-Expected: PASS (all M1 + M2 tests passing, 0 warnings, including live Windows `stdio` `build123d` test and dev-only `elkjs` CI check)
-Also verify `uv build --wheel` includes `footprints.json` and `LICENSES/KICAD_LIBRARIES_CC_BY_SA_4.0.md`, excludes `tests/elk_ci`, and remove `dist/` afterward.
-
-- [ ] **Step 5: Commit**
-
-```bash
-git add src/yuanmeng_mcp/workflow/workflow_guide.md src/yuanmeng_mcp/server.py tests/test_mcp_server_e2e.py
-git commit -m "feat(m2): expose pcb_form_solve MCP tool with KiCad/3D exports and live stdio verification"
-```
+- [ ] **Step 1:** add the dependency, `uv sync`, then write failing tests:
+  - `test_export_step_and_glb` (into `tmp_path / "圆梦测试"`): the STEP is more than 5000 bytes and starts with `ISO-10303-21;`; the GLB starts with `b"glTF"` and is more than 2000 bytes; `part_count == len(pcb.placements) + 1`.
+  - `test_right_angle_lowers_max_z`: `res_ra.max_z_mm < res_vert.max_z_mm`.
+- [ ] **Step 2:** FAIL.  **Step 3:** implement, and add the README note on the M2 artifacts and the first-run OCP wheel download (~hundreds of MB).  **Step 4:** PASS.
+- [ ] **Step 5:** Commit `feat(m2): build123d PCB assembly STEP/GLB exporter`.
 
 ---
 
-## Self-Review Check (Completed)
+### Task 6: MCP Tool `pcb_form_solve`, Workflow Guide, Live E2E
 
-- **Spec coverage (M2):** Curated KiCad footprint subset + CC-BY-SA 4.0 attribution (Task 1), upstream `pcb_cavity_max_mm` hard bound + semantic edge layout + edge-conflict guard + 2D courtyard check + 3D mating plug keepouts + 4 mm high-current corridors + ratsnest orientation scoring (Task 2), pure-Python KiCad 8+ `.kicad_pcb` exporter + S-expression structural validator + no-back-annotation disclosure (Task 3), `build123d` 1.6 mm FR4 + mounting holes + parametric components STEP/GLB export with `stdout` isolation and Chinese-path safety (Task 4), MCP tool wiring + updated single-source workflow + live `stdio` E2E verification (Task 5).
-- **Type consistency:** Verified `FootprintGeometry`/`PadGeometry` (Task 1), `PcbFormInput`/`PcbFormResult`/`MatingKeepoutBox`/`PlacedComponent` (Task 2), `export_kicad_pcb`/`validate_kicad_pcb_text` (Task 3), `export_pcb_3d`/`Pcb3DExportResult` (Task 4), and `YuanmengService.pcb_form_solve` (Task 5) match cleanly across all `Consumes`/`Produces` blocks.
-- **Review Focus:** All 5 M2 failure modes (stale upstream bypass, edge conflict & oversize rejection, multi-pad net coverage parity, vertical-to-right-angle keepout height drop, and `build123d`/`OCP` `stdout` pollution in live Windows `stdio` subprocess) are pinned by explicit tests in Tasks 1–5.
+**Files:** Modify `server.py`, `workflow/workflow_guide.md`, `pyproject.toml` (`mcp>=2.3`), `tests/test_mcp_server_e2e.py`.
+
+**Produces:** `YuanmengService.pcb_form_solve(project_id, board_length_mm=None, board_width_mm=None, corner_radius_mm=3.0, mounting_hole_dia_mm=2.7, target_layers=2, edge_assignments=None) -> dict`:
+- Validate `project_id` and `PcbFormInput` before touching the store; failures return `INVALID_PROJECT_ID`/`INVALID_INPUT` with `status="failed"` and no stage write.
+- Load the `kinematics_power` and `circuit` envelopes, and pass `circuit_stage_status=state.stages["circuit"].status`.
+- If the solve has errors, call `save_stage("pcb_form", None-or-result, ...)` as M1 does for failed stages. Exception: an upstream-invalid result does not overwrite an existing valid `pcb_form`; it returns failed without saving.
+- On success, write `artifacts/pcb/pcb_layout.json`, `board.kicad_pcb`, `pcb_assembly.step` and `pcb_assembly.glb`.
+- Digest = `{"input": inp, "circuit_digest": circuit_env.input_digest}`.
+- Return:
+  - status: `project_id`, `status`, `revision`, `staled_downstream`;
+  - board: `board_mm: [L, W, T]`, `target_layers`, `placement_count`;
+  - checks: `mating_keepouts`, `power_corridors`, `pca9685_rotation_deg`, `courtyard_area_ratio`;
+  - `artifact_paths`, `kicad_pcb_disclaimer`, `verification_banner`, `errors`, `warnings`.
+- The MCP tool is registered as `async def`, and calls the service via `await anyio.to_thread.run_sync(...)` so the CAD export does not block the event loop.
+- `workflow_guide.md` order becomes `catalog_query → kinematics_and_power_solve → circuit_compose → pcb_form_solve`. Add repair rules: on `EDGE_CONFLICT` pick a free slot from the suggestion; on a lid-height or keepout concern switch `header_orientation` to `right_angle` and re-run `circuit_compose` → `pcb_form_solve`. Add the `.kicad_pcb` disclaimer. Keep the single-source split that `load_workflow_guide()` expects.
+
+- [ ] **Step 1: Failing tests:**
+  - `test_m1_m2_e2e_usb_linkage_conflict_and_stale` (service level, `tmp_path` workspace):
+    1. demo kinematics + circuit + `pcb_form_solve` → `valid`, the 4 artifacts exist, the disclaimer is non-empty;
+    2. `edge_assignments={"usb_c":"rear_right","battery_conn":"rear_center"}` → `valid`, `revision == 2`, the USB-C placement x/y changed;
+    3. `{"usb_c":"left"}` → `EDGE_CONFLICT`, and `project_status` still shows the previous `pcb_form` data (it is saved as failed; check revision 3 and `status == "failed"`);
+    4. re-run kinematics with `mg92b` → `project_status` shows `circuit` and `pcb_form` `stale`; `pcb_form_solve` → `UPSTREAM_STAGE_INVALID` and the revision is unchanged.
+  - `test_pcb_form_solve_invalid_input_does_not_mutate`: `board_length_mm=-5` → `INVALID_INPUT`, revision unchanged.
+  - Extend the live stdio subprocess test (no `PYTHONUTF8`): after the M1 calls, `tools/call pcb_form_solve` with default args; every stdout line parses as JSON-RPC; the result is `valid`; the 4 files exist.
+- [ ] **Step 2:** FAIL.  **Step 3:** implement.
+- [ ] **Step 4:** `uv run pytest -v` → all PASS. `uv build --wheel`: the wheel contains `kicad_footprints/MANIFEST.json`, the 21 `.kicad_mod` files and `LICENSES/KICAD_LIBRARIES_LICENSE.md`, and excludes `tests/`. Remove `dist/`.
+- [ ] **Step 5:** Commit `feat(m2): expose pcb_form_solve MCP tool with KiCad/3D exports and live stdio verification`.
+
+**Merge gate (manual, owner):** import the generated `board.kicad_pcb` into EasyEDA Pro (嘉立创EDA专业版) and confirm the outline, the 4 holes, every placed footprint and the ratsnest appear. Record the result in the SDD ledger before merging.
+
+---
+
+## Self-Review
+
+- **Spec coverage:** §3.2 licensing → T1; §4.2/§6.4 semantic edges, keepouts, corridor, orientation, density → T2/T3; `.kicad_pcb` → T4; STEP/GLB → T5; §7.1 tool and §5.3 staleness → T6; §8.3 import check → merge gate.
+- **Types:** `FootprintGeometry` (T1) → T2/T4; `PcbFormResult`, `PlacedComponent.courtyard_board_mm`/`height_mm` (T2) → T3/T4/T5; `export_kicad_pcb`, `export_pcb_3d` → T6.
+- **Review Focus:** items 1–5 are pinned in T2/T3/T6, T2/T6, T1/T4, T2/T5 and T6.
