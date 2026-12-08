@@ -1,4 +1,4 @@
-"""PCB form solver: board frame, upstream/cavity/edge guards, edge-part placement and keepouts.
+"""PCB form solver: board frame, guards, edge and interior placement, layout checks.
 
 Board frame (see the M2 global constraints): ``X`` runs along the board length ``0..L`` with the
 rear edge at ``X=0`` and the front edge at ``X=L``; ``Y`` runs along the width ``0..W`` with the
@@ -8,20 +8,31 @@ right edge at ``Y=0`` and the left edge at ``Y=W``; ``Z`` points up with the boa
 is rotated and translated into the board frame.
 
 Placement phases:
-  1. edge phase (``_place_edge_parts``): mounting-hole frame, rear/front edge parts, servo
-     header banks along the side edges and the ESP32 module at its antenna edge;
-  2. interior phase (``_place_interior_parts``): hook for the interior packing added later.
+  1. edge phase (``_place_edge_parts``): rear/front edge parts and the ESP32 module at its
+     antenna edge, then the 4 mounting holes (side inset 4.0 mm, end inset grown until the hole
+     keepout square clears those parts and the antenna zone), then the servo header banks spread
+     along the side edges between the rear and front hole keepout squares;
+  2. interior phase (``_place_interior_parts``): servo buck parts inboard of their bank, the bulk
+     output caps nearest their bank, the PCA9685 between the banks (rotation chosen by fewest
+     LEDn-to-header ratsnest crossings), then every remaining part by block into free space.
+
+Checks: courtyard overlaps (parts, hole keepout squares, antenna zone), out-of-board, the 4 mm
+servo power corridors and the courtyard density ratio.
 """
 
 from __future__ import annotations
 
 import math
+import re
 from dataclasses import dataclass
+from functools import lru_cache
 from typing import Literal
 
 from pydantic import BaseModel, Field
 
 from yuanmeng_mcp.catalog.loader import CatalogRepository
+from yuanmeng_mcp.kicad.footprint import _layer_points
+from yuanmeng_mcp.kicad.sexpr import parse_sexpr
 from yuanmeng_mcp.models.catalog import ComponentSpec, FootprintGeometry
 from yuanmeng_mcp.models.project import DiagnosticItem
 from yuanmeng_mcp.solvers.circuit import _build_verification_banner
@@ -77,7 +88,24 @@ SERVO_GROUPS = ("servo_headers_left", "servo_headers_right")
 
 HOLE_INSET_MM = 4.0
 HOLE_KEEPOUT_RADIUS_MM = 2.8
-SERVO_BANK_SPAN_FRACTION = (0.2, 0.8)
+HOLE_PLACEMENT_GAP_MM = 0.5  # extra clearance used when placing holes and banks (Ruling 6)
+
+# Interior phase (servo buck / bulk cap / PCA9685), recognised by (block_id, local_ref).
+SERVO_BUCK_BLOCK_ID = "buck_servo_dual_5v"
+BANK_SIDE_SUFFIX: dict[str, str] = {"servo_headers_left": "L", "servo_headers_right": "R"}
+BULK_CAP_LOCAL_REFS: dict[str, str] = {
+    "servo_headers_left": "C_OUT_SOLID_L",
+    "servo_headers_right": "C_OUT_SOLID_R",
+}
+PCA_LOCAL_REF = "U_PCA"
+PCA_LED_PIN_RE = re.compile(r"LED\d+")
+SMALL_NET_MAX_PINS = 8  # nets with more pins (rails, GND) do not attract parts in packing
+
+CORRIDOR_MIN_WIDTH_MM = 4.0
+CORRIDOR_RESERVE_MARGIN_MM = 0.1  # interior packing keeps this much more than the minimum free
+OVERLAP_TOL_MM = 0.01
+DENSITY_MIN_RATIO: dict[int, float] = {2: 2.0, 4: 1.5}
+_MIN_FREE_MM = 1.0  # free rectangles thinner than this cannot hold any catalog footprint
 
 _SLOT_ALIASES: dict[str, str] = {"front": "front_center", "rear": "rear_center"}
 _CANONICAL_SLOTS = (
@@ -277,6 +305,19 @@ def _rotation_flat_along(fp: FootprintGeometry, edge: Edge) -> float:
     return 0.0
 
 
+def _overlap(a: Rect, b: Rect) -> float:
+    """Smaller side of the intersection of two rectangles; ``<= 0`` means they are disjoint."""
+    return min(min(a[2], b[2]) - max(a[0], b[0]), min(a[3], b[3]) - max(a[1], b[1]))
+
+
+def _centre(r: Rect) -> tuple[float, float]:
+    return ((r[0] + r[2]) / 2, (r[1] + r[3]) / 2)
+
+
+def _area(r: Rect) -> float:
+    return (r[2] - r[0]) * (r[3] - r[1])
+
+
 def _clip(rect: Rect, length: float, width: float) -> Rect | None:
     x0, y0 = max(rect[0], 0.0), max(rect[1], 0.0)
     x1, y1 = min(rect[2], length), min(rect[3], width)
@@ -307,10 +348,17 @@ def _slot_third_span(slot: str, width: float) -> tuple[float, float] | None:
     return (index * width / 3.0, (index + 1) * width / 3.0)
 
 
-def _edge_free_span(edge_len: float) -> tuple[float, float]:
-    """Along-edge span between the corner-hole keepout squares."""
-    margin = HOLE_INSET_MM + HOLE_KEEPOUT_RADIUS_MM
+def _edge_clear_span(edge_len: float) -> tuple[float, float]:
+    """Along-edge span that leaves corner holes at the 4.0 mm inset clear (keepout + gap)."""
+    margin = HOLE_INSET_MM + HOLE_KEEPOUT_RADIUS_MM + HOLE_PLACEMENT_GAP_MM
     return (margin, edge_len - margin)
+
+
+def _edge_outline_span(edge_len: float, corner_radius: float) -> tuple[float, float]:
+    """Along-edge span between the rounded board corners."""
+    if 2 * corner_radius >= edge_len:
+        return (edge_len / 2, edge_len / 2)
+    return (corner_radius, edge_len - corner_radius)
 
 
 @dataclass
@@ -327,6 +375,7 @@ class _Board:
     length: float
     width: float
     thickness: float
+    corner_radius: float = 0.0
 
 
 def _diag(code: str, message: str, field: str | None = None, suggestion: str | None = None,
@@ -378,7 +427,7 @@ def _esp32_keepout_span(parts: list[_EdgePart], board: _Board) -> tuple[Edge, fl
     zone = _rect_to_board(part.fp.keepout_zones_mm[0], 0.0, 0.0, rot)
     span = _slot_third_span(part.slot, board.width)
     assert span is not None
-    lo, hi = _edge_free_span(board.width)
+    lo, hi = _edge_clear_span(board.width)
     half = (occ[3] - occ[1]) / 2
     centre = min(max((span[0] + span[1]) / 2, lo + half), hi - half)
     offset = centre - (occ[1] + occ[3]) / 2
@@ -441,14 +490,30 @@ def _edge_conflicts(
 # --------------------------------------------------------------------------- placement
 
 
-def _mounting_holes(board: _Board, drill_mm: float) -> list[MountingHole]:
+def _hole_square(h: MountingHole) -> Rect:
+    r = h.keepout_radius_mm
+    return (h.x_mm - r, h.y_mm - r, h.x_mm + r, h.y_mm + r)
+
+
+def _mounting_holes(board: _Board, drill_mm: float, obstacles: list[Rect]) -> list[MountingHole]:
+    """Corner holes (Ruling 6): 4.0 mm from their side edge; along X the inset starts at 4.0 and
+    grows until the keepout square plus a 0.5 mm gap clears every ``obstacle`` (rear/front edge
+    part occupancy and the antenna keepout). Rear holes move towards +X, front holes towards -X."""
     L, W, d = board.length, board.width, HOLE_INSET_MM
-    corners = [("H1", d, d), ("H2", d, W - d), ("H3", L - d, W - d), ("H4", L - d, d)]
-    return [
-        MountingHole(id=i, x_mm=x, y_mm=y, drill_mm=drill_mm,
-                     keepout_radius_mm=HOLE_KEEPOUT_RADIUS_MM)
-        for i, x, y in corners
-    ]
+    reach = HOLE_KEEPOUT_RADIUS_MM + HOLE_PLACEMENT_GAP_MM
+    holes = []
+    for hid, step, y in (("H1", 1, d), ("H2", 1, W - d), ("H3", -1, W - d), ("H4", -1, d)):
+        x = d if step > 0 else L - d
+        for _ in range(len(obstacles) + 1):
+            sq = (x - reach, y - reach, x + reach, y + reach)
+            hits = [o for o in obstacles if _overlap(sq, o) > _EPS]
+            if not hits:
+                break
+            x = max(o[2] for o in hits) + reach if step > 0 else min(o[0] for o in hits) - reach
+        x = min(max(x, d), max(L - d, d))
+        holes.append(MountingHole(id=hid, x_mm=x, y_mm=y, drill_mm=drill_mm,
+                                  keepout_radius_mm=HOLE_KEEPOUT_RADIUS_MM))
+    return holes
 
 
 def _edge_rotation(part: _EdgePart, edge: Edge) -> float:
@@ -491,7 +556,8 @@ def _pack_1d(widths: list[float], prefs: list[float], lo: float, hi: float
     return [s + w / 2 for s, w in zip(starts, widths, strict=True)], 0.0
 
 
-def _placed(part: _EdgePart, x: float, y: float, rot: float, zone: str) -> PlacedComponent:
+def _placed(part: _EdgePart | _Part, x: float, y: float, rot: float, zone: str
+            ) -> PlacedComponent:
     c = part.comp
     return PlacedComponent(
         refdes=c.refdes, local_ref=c.local_ref, block_id=c.block_id, component_id=c.component_id,
@@ -513,16 +579,33 @@ def _place_point_edge(edge: Edge, parts: list[_EdgePart], board: _Board
         assert span is not None
         items.append(((span[0] + span[1]) / 2, y1 - y0, rot, part))
     items.sort(key=lambda it: it[0])
-    lo, hi = _edge_free_span(board.width)
-    centres, overflow = _pack_1d([it[1] for it in items], [it[0] for it in items], lo, hi)
+    widths = [it[1] for it in items]
+    total = sum(widths)
+    clo, chi = _edge_clear_span(board.width)
+    olo, ohi = _edge_outline_span(board.width, board.corner_radius)
+    overflow = 0.0
+    if total <= chi - clo + _EPS:
+        # Everything fits between the 4.0 mm-inset corner holes: pack near the slot thirds.
+        centres, _ = _pack_1d(widths, [it[0] for it in items], clo, chi)
+    elif total <= ohi - olo + _EPS:
+        # Contiguous row keeping the deeper end part clear of its corner hole; the hole at the
+        # other end moves inboard along X instead (Ruling 6).
+        depth = [footprint_board_aabb(it[3].fp, 0.0, 0.0, it[2]) for it in (items[0], items[-1])]
+        first_deeper = depth[0][2] - depth[0][0] >= depth[1][2] - depth[1][0]
+        start = min(max(clo if first_deeper else chi - total, olo), ohi - total)
+        centres = []
+        for w in widths:
+            centres.append(start + w / 2)
+            start += w
+    else:
+        centres, overflow = _pack_1d(widths, [it[0] for it in items], olo, ohi)
     warnings: list[DiagnosticItem] = []
     if overflow > _EPS:
-        need = sum(it[1] for it in items)
         warnings.append(_diag(
             "EDGE_PARTS_CROWDED",
             f"The {edge} edge parts ({', '.join(it[3].comp.local_ref for it in items)}) need "
-            f"{need:.2f} mm along the edge but only {hi - lo:.2f} mm lies between the corner-hole "
-            f"keepouts; they intrude {overflow:.2f} mm in total into the hole keepout squares.",
+            f"{total:.2f} mm along the edge but only {ohi - olo:.2f} mm lies between the rounded "
+            f"board corners; they overrun the outline by {overflow:.2f} mm in total.",
             field="edge_assignments", severity="warning",
             suggestion="Use a smaller connector (e.g. PH2.0 battery connector), move a part to a "
                        "free slot, or widen the board within the cavity.",
@@ -534,9 +617,11 @@ def _place_point_edge(edge: Edge, parts: list[_EdgePart], board: _Board
     return placed, warnings
 
 
-def _place_servo_bank(edge: Edge, parts: list[_EdgePart], board: _Board) -> list[PlacedComponent]:
-    """Spread a header bank along X over the middle 60 % of a side edge, index 0 front-most."""
-    lo, hi = (f * board.length for f in SERVO_BANK_SPAN_FRACTION)
+def _place_servo_bank(edge: Edge, parts: list[_EdgePart], board: _Board,
+                      span: tuple[float, float]) -> list[PlacedComponent]:
+    """Spread a header bank at equal pitch along X over ``span`` (between the rear and front hole
+    keepout squares, Ruling 6), index 0 front-most."""
+    lo, hi = span
     pitch = (hi - lo) / max(len(parts), 1)
     placed = []
     for i, part in enumerate(parts):
@@ -565,8 +650,9 @@ def _antenna_keepout(esp: PlacedComponent, fp: FootprintGeometry, board: _Board,
 
 
 def _place_edge_parts(
-    groups: dict[str, list[_EdgePart]], board: _Board, catalog: CatalogRepository
-) -> tuple[list[PlacedComponent], KeepoutZone2D | None, list[DiagnosticItem]]:
+    groups: dict[str, list[_EdgePart]], board: _Board, catalog: CatalogRepository,
+    drill_mm: float,
+) -> tuple[list[PlacedComponent], KeepoutZone2D | None, list[MountingHole], list[DiagnosticItem]]:
     placements: list[PlacedComponent] = []
     warnings: list[DiagnosticItem] = []
     by_edge: dict[Edge, list[_EdgePart]] = {}
@@ -580,26 +666,349 @@ def _place_edge_parts(
             placed, warn = _place_point_edge(edge, by_edge[edge], board)
             placements.extend(placed)
             warnings.extend(warn)
-    for group in SERVO_GROUPS:
-        parts = groups.get(group, [])
-        if parts:
-            placements.extend(_place_servo_bank(_slot_edge(parts[0].slot), parts, board))
     antenna: KeepoutZone2D | None = None
     esp_parts = groups.get("esp32_antenna", [])
     if esp_parts and esp_parts[0].fp.keepout_zones_mm:
         esp = next(p for p in placements if p.refdes == esp_parts[0].comp.refdes)
         antenna = _antenna_keepout(esp, esp_parts[0].fp, board, catalog)
-    return placements, antenna, warnings
+    obstacles = [p.courtyard_board_mm for p in placements]
+    if antenna is not None:
+        obstacles.append(_zone_rect(antenna))
+    holes = _mounting_holes(board, drill_mm, obstacles)
+    reach = HOLE_KEEPOUT_RADIUS_MM + HOLE_PLACEMENT_GAP_MM
+    span = (max(h.x_mm for h in holes[:2]) + reach, min(h.x_mm for h in holes[2:]) - reach)
+    for group in SERVO_GROUPS:
+        parts = groups.get(group, [])
+        if parts:
+            placements.extend(_place_servo_bank(_slot_edge(parts[0].slot), parts, board, span))
+    return placements, antenna, holes, warnings
+
+
+def _zone_rect(z: KeepoutZone2D) -> Rect:
+    return (z.x_min_mm, z.y_min_mm, z.x_max_mm, z.y_max_mm)
+
+
+# --------------------------------------------------------------------------- interior phase
+
+
+class _Netlist:
+    """Pin rows indexed by refdes and by net (pin numbers equal footprint pad numbers)."""
+
+    def __init__(self, circuit: ExpandedCircuit) -> None:
+        self.by_ref: dict[str, list] = {}
+        self.by_net: dict[str, list] = {}
+        for row in circuit.pin_rows:
+            self.by_ref.setdefault(row.refdes, []).append(row)
+            self.by_net.setdefault(row.net_name, []).append(row)
+        self.gnd_nets = {n.name for n in circuit.nets if n.power_domain == "GND"}
+
+    def small_net_neighbours(self, refdes: str) -> list[str]:
+        """Refdes sharing a signal-sized net (<= SMALL_NET_MAX_PINS pins, not GND) with ``refdes``."""
+        out: list[str] = []
+        for row in self.by_ref.get(refdes, []):
+            rows = self.by_net.get(row.net_name, [])
+            if row.net_name in self.gnd_nets or len(rows) > SMALL_NET_MAX_PINS:
+                continue
+            out.extend(r.refdes for r in rows if r.refdes != refdes and r.refdes not in out)
+        return out
+
+    def rail_net(self, refs: list[str]) -> str | None:
+        """The non-GND net every one of ``refs`` connects to (the servo bank's supply rail)."""
+        common: set[str] | None = None
+        for ref in refs:
+            nets = {r.net_name for r in self.by_ref.get(ref, [])} - self.gnd_nets
+            common = nets if common is None else common & nets
+        if not common:
+            return None
+        # A bank's signal nets are per header, so exactly one shared non-GND net remains.
+        return min(common)
+
+
+def _pad_board_xy(fp: FootprintGeometry, pad_number: str, x: float, y: float, rot: float
+                  ) -> tuple[float, float] | None:
+    for pad in fp.pads:
+        if pad.number == pad_number:
+            bx, by = _local_vec_to_board(pad.at_mm[0], pad.at_mm[1], rot)
+            return (x + bx, y + by)
+    return None
+
+
+def count_segment_crossings(segments: list[tuple[tuple[float, float], tuple[float, float]]]) -> int:
+    """Number of segment pairs that properly cross (touching or shared endpoints do not count)."""
+
+    def orient(a: tuple[float, float], b: tuple[float, float], c: tuple[float, float]) -> int:
+        v = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
+        return 0 if abs(v) <= 1e-12 else (1 if v > 0 else -1)
+
+    count = 0
+    for i, (p1, q1) in enumerate(segments):
+        for p2, q2 in segments[i + 1:]:
+            o1, o2 = orient(p1, q1, p2), orient(p1, q1, q2)
+            o3, o4 = orient(p2, q2, p1), orient(p2, q2, q1)
+            if o1 * o2 < 0 and o3 * o4 < 0:
+                count += 1
+    return count
+
+
+class _FreeSpace:
+    """Maximal free rectangles of the board (MaxRects); any rectangle lying inside one of them
+    clears every obstacle that has been occupied so far."""
+
+    def __init__(self, bounds: Rect, obstacles: list[Rect]) -> None:
+        self.free: list[Rect] = [bounds] if _area(bounds) > 0 else []
+        for o in obstacles:
+            self.occupy(o)
+
+    def occupy(self, o: Rect) -> None:
+        out: list[Rect] = []
+        for f in self.free:
+            if _overlap(f, o) <= _EPS:
+                out.append(f)
+                continue
+            if o[0] > f[0]:
+                out.append((f[0], f[1], o[0], f[3]))
+            if o[2] < f[2]:
+                out.append((o[2], f[1], f[2], f[3]))
+            if o[1] > f[1]:
+                out.append((f[0], f[1], f[2], o[1]))
+            if o[3] < f[3]:
+                out.append((f[0], o[3], f[2], f[3]))
+        out = [r for r in dict.fromkeys(out)
+               if r[2] - r[0] >= _MIN_FREE_MM and r[3] - r[1] >= _MIN_FREE_MM]
+        self.free = [
+            r for i, r in enumerate(out)
+            if not any(j != i and q[0] <= r[0] and q[1] <= r[1] and q[2] >= r[2] and q[3] >= r[3]
+                       for j, q in enumerate(out))
+        ]
+
+    def nearest(self, w: float, h: float, anchor: tuple[float, float]
+                ) -> tuple[float, float, float] | None:
+        """Lower-left corner of the free ``w`` x ``h`` spot whose centre is nearest ``anchor``."""
+        best: tuple[float, float, float] | None = None
+        ax, ay = anchor
+        for f in self.free:
+            if f[2] - f[0] < w - _EPS or f[3] - f[1] < h - _EPS:
+                continue
+            x0 = max(f[0], min(ax - w / 2, f[2] - w))
+            y0 = max(f[1], min(ay - h / 2, f[3] - h))
+            d2 = round((x0 + w / 2 - ax) ** 2 + (y0 + h / 2 - ay) ** 2, 9)
+            if best is None or (d2, y0, x0) < (best[2], best[1], best[0]):
+                best = (x0, y0, d2)
+        return best
+
+
+@dataclass
+class _Part:
+    comp: ExpandedComponent
+    spec: ComponentSpec
+    fp: FootprintGeometry
+
+    @property
+    def area(self) -> float:
+        return _area(local_occupancy_bbox(self.fp))
+
+
+def _place_at(part: _Part, x0: float, y0: float, rot: float, zone: str) -> PlacedComponent:
+    """Place ``part`` so its occupancy AABB has lower-left corner ``(x0, y0)``."""
+    ax0, ay0, _, _ = footprint_board_aabb(part.fp, 0.0, 0.0, rot)
+    return _placed(part, x0 - ax0, y0 - ay0, rot, zone)
+
+
+def _try_place(part: _Part, space: _FreeSpace, anchor: tuple[float, float], zone: str,
+               rotations: tuple[float, ...] = (0.0, 90.0)) -> PlacedComponent | None:
+    best: tuple[float, float, float, float] | None = None
+    for rot in rotations:
+        x0, y0, x1, y1 = footprint_board_aabb(part.fp, 0.0, 0.0, rot)
+        spot = space.nearest(x1 - x0, y1 - y0, anchor)
+        if spot is not None and (best is None or spot[2] < best[0] - _EPS):
+            best = (spot[2], spot[0], spot[1], rot)
+    if best is None:
+        return None
+    placed = _place_at(part, best[1], best[2], best[3], zone)
+    space.occupy(placed.courtyard_board_mm)
+    return placed
+
+
+def _side_name(group: str) -> str:
+    return "left" if group == "servo_headers_left" else "right"
+
+
+def _bank_info(group: str, placements: list[PlacedComponent], groups: dict[str, list[_EdgePart]],
+               board: _Board) -> tuple[Rect, Rect, tuple[float, float]] | None:
+    """(bank AABB, corridor reservation strip, buck anchor) for a servo bank on a side edge."""
+    refs = {p.comp.refdes for p in groups.get(group, [])}
+    boxes = [p.courtyard_board_mm for p in placements if p.refdes in refs]
+    if not boxes:
+        return None
+    bank = (min(b[0] for b in boxes), min(b[1] for b in boxes),
+            max(b[2] for b in boxes), max(b[3] for b in boxes))
+    band = CORRIDOR_MIN_WIDTH_MM + CORRIDOR_RESERVE_MARGIN_MM
+    mid_x = (bank[0] + bank[2]) / 2
+    if _slot_edge(groups[group][0].slot) == "left":
+        inner = min(bank[1], board.width - band)
+        return bank, (bank[0], inner, bank[2], board.width), (mid_x, inner)
+    inner = max(bank[3], band)
+    return bank, (bank[0], 0.0, bank[2], inner), (mid_x, inner)
+
+
+def _pca_segments(pca: _Part, x: float, y: float, rot: float, net: _Netlist,
+                  bank_refs: set[str], placed: dict[str, PlacedComponent],
+                  catalog: CatalogRepository) -> list[tuple[tuple[float, float], tuple[float, float]]]:
+    """Straight lines from each PCA9685 ``LEDn`` pad to the servo header pin it drives, traced
+    through the netlist (directly or through one two-terminal series part)."""
+    segments = []
+    for row in net.by_ref.get(pca.comp.refdes, []):
+        if not PCA_LED_PIN_RE.fullmatch(row.pin_name):
+            continue
+        target = None
+        frontier = [row.net_name]
+        for depth in range(2):
+            next_nets: list[str] = []
+            for n in frontier:
+                for r in net.by_net.get(n, []):
+                    if r.refdes in bank_refs:
+                        target = target or r
+                    elif depth == 0 and r.refdes != pca.comp.refdes:
+                        others = [o for o in net.by_ref.get(r.refdes, []) if o is not r]
+                        if len(others) == 1:
+                            next_nets.append(others[0].net_name)
+            if target is not None:
+                break
+            frontier = next_nets
+        if target is None or target.refdes not in placed:
+            continue
+        start = _pad_board_xy(pca.fp, row.pin_num, x, y, rot)
+        hp = placed[target.refdes]
+        end = _pad_board_xy(catalog.get_footprint(hp.kicad_footprint_ref), target.pin_num,
+                            hp.x_mm, hp.y_mm, hp.rotation_deg)
+        if start is not None and end is not None:
+            segments.append((start, end))
+    return segments
 
 
 def _place_interior_parts(
     placements: list[PlacedComponent],
+    holes: list[MountingHole],
+    antenna: KeepoutZone2D | None,
+    groups: dict[str, list[_EdgePart]],
     circuit: ExpandedCircuit,
     catalog: CatalogRepository,
     board: _Board,
-) -> tuple[list[PlacedComponent], list[DiagnosticItem]]:
-    """Interior packing phase hook: non-edge components are not placed yet (added in Task 3)."""
-    return placements, []
+) -> tuple[list[PlacedComponent], float, int, list[DiagnosticItem]]:
+    """Interior phase. Returns ``(placements, pca9685_rotation_deg, ratsnest_crossings, diags)``.
+
+    Order: (2) each bulk output cap nearest its bank, then (1) the rest of that servo buck
+    inboard of the bank around it, (3) the PCA9685 between the banks, (4) every remaining part
+    block by block (largest first). Every part goes to the free spot nearest its anchor; free space excludes placed parts,
+    hole keepout squares, the antenna zone, the rounded corners and a corridor strip along each
+    bank kept ``CORRIDOR_MIN_WIDTH_MM + CORRIDOR_RESERVE_MARGIN_MM`` wide.
+    """
+    L, W, r = board.length, board.width, board.corner_radius
+    placed = {p.refdes: p for p in placements}
+    pending = {c.refdes: _Part(c, spec, catalog.get_footprint(spec.kicad_footprint_ref))
+               for c in circuit.components if c.refdes not in placed
+               for spec in (catalog.get_component(c.component_id),)}
+    obstacles = [p.courtyard_board_mm for p in placements]
+    obstacles += [_hole_square(h) for h in holes]
+    obstacles += [(0.0, 0.0, r, r), (L - r, 0.0, L, r), (0.0, W - r, r, W), (L - r, W - r, L, W)]
+    if antenna is not None:
+        obstacles.append(_zone_rect(antenna))
+    banks = {g: info for g in SERVO_GROUPS
+             if (info := _bank_info(g, placements, groups, board)) is not None}
+    obstacles += [info[1] for info in banks.values()]
+    space = _FreeSpace((0.0, 0.0, L, W), obstacles)
+    unplaced: list[str] = []
+
+    def put(part: _Part, anchor: tuple[float, float], zone: str,
+            rotations: tuple[float, ...] = (0.0, 90.0)) -> PlacedComponent | None:
+        pending.pop(part.comp.refdes, None)
+        pc = _try_place(part, space, anchor, zone, rotations)
+        if pc is None:
+            unplaced.append(part.comp.refdes)
+        else:
+            placed[pc.refdes] = pc
+        return pc
+
+    def by_size(parts: list[_Part]) -> list[_Part]:
+        return sorted(parts, key=lambda p: (-p.area, p.comp.refdes))
+
+    # (1) + (2): per bank side, the bulk output cap takes the spot nearest its bank (against the
+    # corridor strip at mid-bank) and the rest of that buck packs inboard around it. The cap goes
+    # in first: packed after the buck it would land behind the buck, cut off from the corridor.
+    for group, (_, _, anchor) in banks.items():
+        suffix = re.compile(rf"_{BANK_SIDE_SUFFIX[group]}\d*$")
+        side = [p for p in pending.values() if p.comp.block_id == SERVO_BUCK_BLOCK_ID
+                and suffix.search(p.comp.local_ref)]
+        cap = [p for p in side if p.comp.local_ref == BULK_CAP_LOCAL_REFS[group]]
+        for part in cap:
+            put(part, anchor, f"interior:bulk_cap_{_side_name(group)}")
+        for part in by_size([p for p in side if p not in cap]):
+            put(part, anchor, f"interior:servo_buck_{_side_name(group)}")
+
+    # (3): PCA9685 centred between the banks, rotation with the fewest LEDn->header crossings.
+    net = _Netlist(circuit)
+    rotation, crossings = 0.0, 0
+    pca = next((p for p in pending.values() if p.comp.block_id == SERVO_BLOCK_ID
+                and p.comp.local_ref == PCA_LOCAL_REF), None)
+    if pca is not None:
+        bank_refs = {p.comp.refdes for g in SERVO_GROUPS for p in groups.get(g, [])}
+        if banks:
+            centres = [_centre(info[0]) for info in banks.values()]
+            anchor = (sum(c[0] for c in centres) / len(centres),
+                      sum(c[1] for c in centres) / len(centres))
+        else:
+            anchor = (L / 2, W / 2)
+        best: tuple[int, float, PlacedComponent] | None = None
+        for rot in (0.0, 90.0, 180.0, 270.0):
+            x0, y0, x1, y1 = footprint_board_aabb(pca.fp, 0.0, 0.0, rot)
+            spot = space.nearest(x1 - x0, y1 - y0, anchor)
+            if spot is None:
+                continue
+            cand = _place_at(pca, spot[0], spot[1], rot, "interior:pca9685")
+            n = count_segment_crossings(
+                _pca_segments(pca, cand.x_mm, cand.y_mm, rot, net, bank_refs, placed, catalog))
+            if best is None or n < best[0]:
+                best = (n, rot, cand)
+        pending.pop(pca.comp.refdes)
+        if best is None:
+            unplaced.append(pca.comp.refdes)
+        else:
+            crossings, rotation, pc = best
+            space.occupy(pc.courtyard_board_mm)
+            placed[pc.refdes] = pc
+
+    # (4): remaining parts, block by block, each nearest its placed small-net neighbours.
+    for block_id in [*circuit.block_ids, *sorted({p.comp.block_id for p in pending.values()})]:
+        for part in by_size([p for p in pending.values() if p.comp.block_id == block_id]):
+            put(part, _part_anchor(part, placed, net, board), f"interior:{block_id}")
+
+    diags: list[DiagnosticItem] = []
+    if unplaced:
+        diags.append(_diag(
+            "PCB_PACKING_FAILED",
+            f"No free space on the {L:.2f} x {W:.2f} mm board for: {', '.join(unplaced)}.",
+            field="board_length_mm",
+            suggestion="Leave board_length_mm/board_width_mm unset (cavity maximum), use smaller "
+                       "parts, or drop optional blocks.",
+        ))
+    order = {c.refdes: i for i, c in enumerate(circuit.components)}
+    ordered = sorted(placed.values(), key=lambda p: order.get(p.refdes, len(order)))
+    return ordered, rotation, crossings, diags
+
+
+def _part_anchor(part: _Part, placed: dict[str, PlacedComponent], net: _Netlist,
+                 board: _Board) -> tuple[float, float]:
+    """Mean centre of placed small-net neighbours; else the centre of the block's largest placed
+    part; else the board centre."""
+    near = [_centre(placed[r].courtyard_board_mm) for r in net.small_net_neighbours(part.comp.refdes)
+            if r in placed]
+    if near:
+        return (sum(c[0] for c in near) / len(near), sum(c[1] for c in near) / len(near))
+    same = [p for p in placed.values() if p.block_id == part.comp.block_id]
+    if same:
+        big = max(same, key=lambda p: (_area(p.courtyard_board_mm), p.refdes))
+        return _centre(big.courtyard_board_mm)
+    return (board.length / 2, board.width / 2)
 
 
 def _mating_keepouts(placements: list[PlacedComponent], catalog: CatalogRepository,
@@ -641,6 +1050,198 @@ def _mating_keepouts(placements: list[PlacedComponent], catalog: CatalogReposito
     return boxes
 
 
+# --------------------------------------------------------------------------- checks
+
+
+@lru_cache(maxsize=64)
+def _fab_bbox(ref: str, source_text: str) -> Rect | None:
+    """Local F.Fab (body outline) bbox of a footprint, or ``None`` when it draws none."""
+    root = parse_sexpr(source_text)
+    pts = _layer_points(root, "F.Fab")
+    if not pts:
+        return None
+    return (min(p[0] for p in pts), min(p[1] for p in pts),
+            max(p[0] for p in pts), max(p[1] for p in pts))
+
+
+def _edge_overhang_allowance(fp: FootprintGeometry, spec: ComponentSpec, rot: float
+                             ) -> dict[tuple[int, int], float]:
+    """An ``edge_outward`` part may overhang the edge it faces by its courtyard depth beyond the
+    body (F.Fab) on that side; every other part gets no allowance."""
+    if (spec.mating_keepout_mm or {}).get("direction") != "edge_outward":
+        return {}
+    fab = _fab_bbox(fp.ref, fp.source_text)
+    if fab is None:
+        return {}
+    occ = local_occupancy_bbox(fp)
+    fx, fy = _local_facing(fp)
+    depth = {(1, 0): occ[2] - fab[2], (-1, 0): fab[0] - occ[0],
+             (0, 1): occ[3] - fab[3], (0, -1): fab[1] - occ[1]}[(fx, fy)]
+    return {_board_facing(fp, rot): max(depth, 0.0)}
+
+
+def _corner_violation(box: Rect, length: float, width: float, radius: float) -> bool:
+    """True when the AABB pokes outside a rounded board corner of ``radius``."""
+    if radius <= 0:
+        return False
+    for sx, sy in ((-1, -1), (1, -1), (-1, 1), (1, 1)):
+        cx = radius if sx < 0 else length - radius  # arc centre of this corner
+        cy = radius if sy < 0 else width - radius
+        px = box[0] if sx < 0 else box[2]  # AABB corner nearest that board corner
+        py = box[1] if sy < 0 else box[3]
+        if (px - cx) * sx > 0 and (py - cy) * sy > 0 and                 math.hypot(px - cx, py - cy) > radius + OVERLAP_TOL_MM:
+            return True
+    return False
+
+
+def check_courtyards(result: PcbFormResult, catalog: CatalogRepository) -> list[DiagnosticItem]:
+    """``COURTYARD_OVERLAP`` for any two placement AABBs, an AABB and a hole keepout square, an
+    AABB and the antenna zone (its own ESP32 module exempt) or a hole square and the antenna zone
+    intersecting by more than ``OVERLAP_TOL_MM``; ``OUT_OF_BOARD`` for AABBs leaving the outline
+    (rectangle with rounded corners; ``edge_outward`` parts may overhang the edge they face by
+    their courtyard depth beyond the body)."""
+    L, W = result.board_length_mm, result.board_width_mm
+    hits: list[str] = []
+    out: list[DiagnosticItem] = []
+    places = result.placements
+    for i, a in enumerate(places):
+        for b in places[i + 1:]:
+            if _overlap(a.courtyard_board_mm, b.courtyard_board_mm) > OVERLAP_TOL_MM:
+                hits.append(f"{a.refdes}/{b.refdes}")
+    zone = _zone_rect(result.antenna_keepout) if result.antenna_keepout else None
+    for h in result.mounting_holes:
+        sq = _hole_square(h)
+        hits.extend(f"{p.refdes}/{h.id}" for p in places
+                    if _overlap(p.courtyard_board_mm, sq) > OVERLAP_TOL_MM)
+        if zone is not None and _overlap(sq, zone) > OVERLAP_TOL_MM:
+            hits.append(f"{h.id}/antenna_keepout")
+    if zone is not None:
+        hits.extend(f"{p.refdes}/antenna_keepout" for p in places
+                    if (p.block_id, p.local_ref) != (MCU_BLOCK_ID, ESP32_LOCAL_REF)
+                    and _overlap(p.courtyard_board_mm, zone) > OVERLAP_TOL_MM)
+    if hits:
+        out.append(_diag(
+            "COURTYARD_OVERLAP",
+            f"{len(hits)} courtyard/keepout intersection(s) deeper than {OVERLAP_TOL_MM} mm: "
+            + ", ".join(hits[:20]) + (" ..." if len(hits) > 20 else "") + ".",
+            field="placements",
+            suggestion="Leave the board size unset (cavity maximum) or move edge parts to free "
+                       "slots.",
+        ))
+    outside: list[str] = []
+    for p in places:
+        spec = catalog.get_component(p.component_id)
+        fp = catalog.get_footprint(p.kicad_footprint_ref)
+        allow = _edge_overhang_allowance(fp, spec, p.rotation_deg)
+        x0, y0, x1, y1 = p.courtyard_board_mm
+        over = {(-1, 0): -x0, (1, 0): x1 - L, (0, -1): -y0, (0, 1): y1 - W}
+        if any(v > allow.get(k, 0.0) + OVERLAP_TOL_MM for k, v in over.items()) or \
+                _corner_violation(p.courtyard_board_mm, L, W, result.corner_radius_mm):
+            outside.append(p.refdes)
+    if outside:
+        out.append(_diag(
+            "OUT_OF_BOARD",
+            f"Courtyards leave the {L:.2f} x {W:.2f} mm outline: {', '.join(outside)}.",
+            field="placements",
+            suggestion="Leave the board size unset (cavity maximum) or use smaller edge parts.",
+        ))
+    return out
+
+
+def evaluate_power_corridors(
+    result: PcbFormResult, circuit: ExpandedCircuit, catalog: CatalogRepository
+) -> tuple[list[PowerCorridorReport], list[DiagnosticItem]]:
+    """4 mm servo power corridor per bank.
+
+    The current flows along the bank (X). The corridor runs from the bulk cap's centre X to the
+    far end of its bank, and over the whole bank when the cap sits within the bank's X span (the
+    current then flows both ways); across it (Y) the clear width is the widest strip containing the line
+    through the bank's rail pads that no foreign obstacle intersects over that whole X range.
+    Obstacles are every placement except the rail's own path (the bank headers, the bulk cap and
+    the inductor on the rail net), the hole keepout squares and the antenna zone.
+    """
+    net = _Netlist(circuit)
+    by_key = {(p.block_id, p.local_ref): p for p in result.placements}
+    comps = {c.refdes: c for c in circuit.components}
+    W = result.board_width_mm
+    reports: list[PowerCorridorReport] = []
+    errors: list[DiagnosticItem] = []
+    for group in SERVO_GROUPS:
+        bank = [by_key[k] for k in EDGE_GROUP_PARTS[group] if k in by_key]
+        cap = by_key.get((SERVO_BUCK_BLOCK_ID, BULK_CAP_LOCAL_REFS[group]))
+        rail = net.rail_net([p.refdes for p in bank]) if bank else None
+        if not bank or cap is None or rail is None:
+            continue
+        own = {p.refdes for p in bank} | {cap.refdes}
+        own |= {r.refdes for r in net.by_net.get(rail, [])
+                if r.refdes in comps and comps[r.refdes].category == "inductor"}
+        pads = []
+        for p in bank:
+            fp = catalog.get_footprint(p.kicad_footprint_ref)
+            for row in net.by_ref.get(p.refdes, []):
+                if row.net_name == rail and (xy := _pad_board_xy(
+                        fp, row.pin_num, p.x_mm, p.y_mm, p.rotation_deg)) is not None:
+                    pads.append(xy)
+        y_ref = sum(q[1] for q in pads) / len(pads) if pads else _centre(bank[0].courtyard_board_mm)[1]
+        cap_x = _centre(cap.courtyard_board_mm)[0]
+        bx0 = min(p.courtyard_board_mm[0] for p in bank)
+        bx1 = max(p.courtyard_board_mm[2] for p in bank)
+        xa, xb = min(cap_x, bx0), max(cap_x, bx1)
+        obstacles = [(p.refdes, p.courtyard_board_mm) for p in result.placements
+                     if p.refdes not in own]
+        obstacles += [(h.id, _hole_square(h)) for h in result.mounting_holes]
+        if result.antenna_keepout is not None:
+            obstacles.append(("antenna_keepout", _zone_rect(result.antenna_keepout)))
+        lo, hi, lo_by, hi_by = 0.0, W, "board edge", "board edge"
+        for name, o in obstacles:
+            if min(o[2], xb) - max(o[0], xa) <= _EPS:
+                continue
+            if o[1] < y_ref < o[3]:
+                lo, hi, lo_by, hi_by = y_ref, y_ref, name, name
+                break
+            if o[3] <= y_ref and o[3] > lo:
+                lo, lo_by = o[3], name
+            elif o[1] >= y_ref and o[1] < hi:
+                hi, hi_by = o[1], name
+        width = hi - lo
+        passed = width >= CORRIDOR_MIN_WIDTH_MM
+        reports.append(PowerCorridorReport(rail_net=rail, min_width_mm=width, passed=passed,
+                                           corridor_rect_mm=(xa, lo, xb, hi)))
+        if not passed:
+            errors.append(_diag(
+                "POWER_CORRIDOR_BLOCKED",
+                f"{rail} corridor from {cap.refdes} to the far end of its bank is only "
+                f"{width:.2f} mm wide (need {CORRIDOR_MIN_WIDTH_MM} mm) over X=[{xa:.2f}, "
+                f"{xb:.2f}]; limited by {lo_by} and {hi_by}.",
+                field="placements",
+                suggestion="Leave the board size unset (cavity maximum) or move parts out of the "
+                           "strip between the bulk cap and the header bank.",
+            ))
+    return reports, errors
+
+
+def _density(length: float, width: float, layers: int, circuit: ExpandedCircuit,
+             catalog: CatalogRepository) -> tuple[float, list[DiagnosticItem]]:
+    """``board area / sum of courtyard (occupancy) AABB areas`` over every circuit component."""
+    total = sum(
+        _area(local_occupancy_bbox(catalog.get_footprint(
+            catalog.get_component(c.component_id).kicad_footprint_ref)))
+        for c in circuit.components
+    )
+    ratio = length * width / total if total > 0 else 0.0
+    limit = DENSITY_MIN_RATIO.get(layers, 2.0)
+    if total <= 0 or ratio >= limit:
+        return ratio, []
+    hint = ("Switch to target_layers=4 or enlarge the board within the cavity."
+            if layers == 2 else "Enlarge the board within the cavity or drop optional blocks.")
+    return ratio, [_diag(
+        "PCB_DENSITY_HIGH",
+        f"Board area / courtyard area = {ratio:.2f} is below {limit} for a {layers}-layer board; "
+        "routing will be very tight.",
+        field="target_layers", severity="warning", suggestion=hint,
+    )]
+
+
 # --------------------------------------------------------------------------- entry point
 
 
@@ -664,12 +1265,12 @@ def solve_pcb_form(
     banner = _banner(circuit, catalog)
 
     def failed(errors: list[DiagnosticItem], length: float, width: float,
-               cavity: tuple[float, float]) -> PcbFormResult:
+               cavity: tuple[float, float], **extra: object) -> PcbFormResult:
         return PcbFormResult(
             board_length_mm=length, board_width_mm=width,
             board_thickness_mm=inp.board_thickness_mm, corner_radius_mm=inp.corner_radius_mm,
             target_layers=inp.target_layers, cavity_max_mm=cavity,
-            verification_banner=banner, errors=errors,
+            verification_banner=banner, errors=errors, **extra,  # type: ignore[arg-type]
         )
 
     upstream: list[DiagnosticItem] = []
@@ -706,7 +1307,7 @@ def solve_pcb_form(
     if errors:
         return failed(errors, length, width, cavity)
 
-    board = _Board(length, width, inp.board_thickness_mm)
+    board = _Board(length, width, inp.board_thickness_mm, inp.corner_radius_mm)
     assignments: dict[str, str] = {**DEFAULT_EDGE_ASSIGNMENTS, **inp.edge_assignments}
     groups, warnings = _collect_edge_parts(circuit, catalog, assignments)
     conflicts = _edge_conflicts(assignments, groups, board)
@@ -715,23 +1316,30 @@ def solve_pcb_form(
         result.warnings = warnings
         return result
 
-    placements, antenna, edge_warnings = _place_edge_parts(groups, board, catalog)
+    # Board size: unset dimensions already default to the cavity maximum, so there is nothing
+    # left to grow when packing fails; PCB_PACKING_FAILED is reported directly.
+    ratio, density_warnings = _density(length, width, inp.target_layers, circuit, catalog)
+    placements, antenna, holes, edge_warnings = _place_edge_parts(
+        groups, board, catalog, inp.mounting_hole_dia_mm)
     warnings.extend(edge_warnings)
-    # ---- Interior packing phase (Task 3) plugs in here, after the edge phase. ----
-    placements, interior_diags = _place_interior_parts(placements, circuit, catalog, board)
-    interior_errors = [d for d in interior_diags if d.severity == "error"]
+    placements, rotation, crossings, interior_diags = _place_interior_parts(
+        placements, holes, antenna, groups, circuit, catalog, board)
     warnings.extend(d for d in interior_diags if d.severity == "warning")
-    if interior_errors:
-        result = failed(interior_errors, length, width, cavity)
-        result.warnings = warnings
-        return result
-
-    return PcbFormResult(
+    warnings.extend(density_warnings)
+    result = PcbFormResult(
         board_length_mm=length, board_width_mm=width,
         board_thickness_mm=inp.board_thickness_mm, corner_radius_mm=inp.corner_radius_mm,
         target_layers=inp.target_layers, cavity_max_mm=cavity,
-        mounting_holes=_mounting_holes(board, inp.mounting_hole_dia_mm),
-        placements=placements, antenna_keepout=antenna,
+        mounting_holes=holes, placements=placements, antenna_keepout=antenna,
         mating_keepouts=_mating_keepouts(placements, catalog, board),
-        verification_banner=banner, warnings=warnings,
+        pca9685_rotation_deg=rotation, ratsnest_crossings=crossings,
+        courtyard_area_ratio=ratio, verification_banner=banner, warnings=warnings,
     )
+    corridors, corridor_errors = evaluate_power_corridors(result, circuit, catalog)
+    result.power_corridors = corridors
+    errors = [d for d in interior_diags if d.severity == "error"]
+    errors += check_courtyards(result, catalog) + corridor_errors
+    if errors:
+        return failed(errors, length, width, cavity, warnings=warnings,
+                      power_corridors=corridors, courtyard_area_ratio=ratio)
+    return result

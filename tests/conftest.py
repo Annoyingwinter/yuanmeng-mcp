@@ -64,3 +64,21 @@ def circ_vert(kin, catalog: CatalogRepository, tmp_path_factory: pytest.TempPath
 @pytest.fixture(scope="session")
 def circ_ra(kin, catalog: CatalogRepository, tmp_path_factory: pytest.TempPathFactory):
     return _compose(kin, catalog, tmp_path_factory.mktemp("circ_ra"), "right_angle")
+
+
+def _solve_pcb(kin, circuit, catalog: CatalogRepository):
+    from yuanmeng_mcp.solvers.pcb_form import PcbFormInput, solve_pcb_form
+
+    res = solve_pcb_form(PcbFormInput(), kin, circuit, catalog)
+    assert not [e for e in res.errors if e.severity == "error"], res.errors
+    return res
+
+
+@pytest.fixture(scope="session")
+def pcb_vert(kin, circ_vert, catalog: CatalogRepository):
+    return _solve_pcb(kin, circ_vert, catalog)
+
+
+@pytest.fixture(scope="session")
+def pcb_ra(kin, circ_ra, catalog: CatalogRepository):
+    return _solve_pcb(kin, circ_ra, catalog)
