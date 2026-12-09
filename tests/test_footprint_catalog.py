@@ -9,7 +9,7 @@ from importlib import resources
 import pytest
 
 from yuanmeng_mcp.catalog.loader import CatalogRepository
-from yuanmeng_mcp.kicad.sexpr import dump_sexpr, parse_sexpr
+from yuanmeng_mcp.kicad.sexpr import QuotedStr, dump_sexpr, parse_sexpr
 
 
 def _data_root():
@@ -32,6 +32,17 @@ def test_parse_sexpr_roundtrip_and_errors() -> None:
         parse_sexpr("(a (b)")
     with pytest.raises(ValueError):
         parse_sexpr("(a) b")
+
+
+def test_sexpr_escapes_only_backslash_and_quote() -> None:
+    # KiCad strings escape only \\ and \" ; other backslash sequences stay literal.
+    value = 'a\\nb"c'  # literal backslash + n, then a double quote
+    dumped = dump_sexpr(["x", QuotedStr(value)])
+    assert dumped == '(x "a\\\\nb\\"c")'
+    assert parse_sexpr(dumped) == ["x", value]
+    # A bare backslash-n in the file is not a newline escape.
+    assert parse_sexpr('(x "p\\nq\\tr")') == ["x", "p\\nq\\tr"]
+    assert dump_sexpr(["x", QuotedStr("tab\there")]) == '(x "tab\there")'
 
 
 def test_manifest_hashes_match_vendored_files() -> None:

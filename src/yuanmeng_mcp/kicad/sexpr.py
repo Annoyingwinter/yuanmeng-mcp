@@ -40,8 +40,14 @@ def _tokenize(text: str) -> list[tuple[str, str]]:
                     if i + 1 >= n:
                         raise ValueError("unterminated escape in quoted string")
                     nxt = text[i + 1]
-                    buf.append({"n": "\n", "t": "\t", "r": "\r"}.get(nxt, nxt))
-                    i += 2
+                    if nxt in ("\\", '"'):
+                        # KiCad escapes only backslash and double quote.
+                        buf.append(nxt)
+                        i += 2
+                    else:
+                        # Any other backslash sequence is literal text.
+                        buf.append(c)
+                        i += 1
                 elif c == '"':
                     i += 1
                     break
@@ -98,13 +104,8 @@ def _atom_text(atom: str) -> str:
     )
     if not needs_quote:
         return atom
-    escaped = (
-        atom.replace("\\", "\\\\")
-        .replace('"', '\\"')
-        .replace("\n", "\n")
-        .replace("\r", "\r")
-        .replace("\t", "\t")
-    )
+    # KiCad's format escapes only backslash and double quote.
+    escaped = atom.replace("\\", "\\\\").replace('"', '\\"')
     return f'"{escaped}"'
 
 
