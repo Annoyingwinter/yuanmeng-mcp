@@ -1,11 +1,14 @@
-"""M1 MCP stdio server and application service for yuanmeng-mcp."""
+"""MCP stdio server and application service for yuanmeng-mcp (M1 + M2 tools)."""
 
 from __future__ import annotations
 
 import argparse
+import functools
+import json
 from pathlib import Path
 from typing import Any
 
+import anyio.to_thread
 from pydantic import ValidationError
 
 try:
@@ -14,13 +17,22 @@ except ImportError:  # pragma: no cover - fallback for mcp<2
     from mcp.server.fastmcp import FastMCP as MCPServer  # type: ignore[import-not-found,no-redef]
 
 from yuanmeng_mcp.catalog.loader import CatalogRepository
+from yuanmeng_mcp.exporters.kicad_pcb import export_kicad_pcb
+from yuanmeng_mcp.exporters.pcb_3d import export_pcb_3d  # build123d is imported lazily inside
 from yuanmeng_mcp.logging_config import configure_stderr_logging
 from yuanmeng_mcp.models.project import DiagnosticItem, RobotSpecInput
 from yuanmeng_mcp.solvers.circuit import CircuitComposeInput, compose_circuit
+from yuanmeng_mcp.solvers.erc import ExpandedCircuit
 from yuanmeng_mcp.solvers.kinematics import (
     KinematicsInput,
     KinematicsPowerResult,
     solve_kinematics_and_power,
+)
+from yuanmeng_mcp.solvers.pcb_form import (
+    KICAD_PCB_DISCLAIMER,
+    PcbFormInput,
+    _banner as _pcb_verification_banner,
+    solve_pcb_form,
 )
 from yuanmeng_mcp.store import ProjectStore
 from yuanmeng_mcp.workflow import load_workflow_guide
@@ -111,6 +123,70 @@ def _circuit_error_response(
         "errors": errors,
         "warnings": [],
     }
+
+
+def _pcb_form_response(
+    project_id: str,
+    *,
+    status: str,
+    revision: int,
+    staled_downstream: list[str],
+    board_mm: list[float] | None,
+    target_layers: int | None,
+    placement_count: int,
+    mating_keepouts: list[dict[str, Any]],
+    power_corridors: list[dict[str, Any]],
+    pca9685_rotation_deg: float | None,
+    courtyard_area_ratio: float | None,
+    artifact_paths: dict[str, str],
+    verification_banner: str,
+    errors: list[dict[str, Any]],
+    warnings: list[dict[str, Any]],
+) -> dict[str, Any]:
+    return {
+        "project_id": project_id,
+        "status": status,
+        "revision": revision,
+        "staled_downstream": list(staled_downstream),
+        "board_mm": board_mm,
+        "target_layers": target_layers,
+        "placement_count": placement_count,
+        "mating_keepouts": mating_keepouts,
+        "power_corridors": power_corridors,
+        "pca9685_rotation_deg": pca9685_rotation_deg,
+        "courtyard_area_ratio": courtyard_area_ratio,
+        "artifact_paths": artifact_paths,
+        "kicad_pcb_disclaimer": KICAD_PCB_DISCLAIMER,
+        "verification_banner": verification_banner,
+        "errors": errors,
+        "warnings": warnings,
+    }
+
+
+def _pcb_form_error_response(
+    project_id: str,
+    errors: list[dict[str, Any]],
+    verification_banner: str,
+    *,
+    revision: int = 0,
+) -> dict[str, Any]:
+    return _pcb_form_response(
+        project_id,
+        status="failed",
+        revision=revision,
+        staled_downstream=[],
+        board_mm=None,
+        target_layers=None,
+        placement_count=0,
+        mating_keepouts=[],
+        power_corridors=[],
+        pca9685_rotation_deg=None,
+        courtyard_area_ratio=None,
+        artifact_paths={},
+        verification_banner=verification_banner,
+        errors=errors,
+        warnings=[],
+    )
 
 
 class YuanmengService:
@@ -319,6 +395,118 @@ class YuanmengService:
             "warnings": _dump_diags(result.warnings),
         }
 
+    def pcb_form_solve(
+        self,
+        project_id: str,
+        board_length_mm: float | None = None,
+        board_width_mm: float | None = None,
+        corner_radius_mm: float = 3.0,
+        mounting_hole_dia_mm: float = 2.7,
+        target_layers: int = 2,
+        edge_assignments: dict[str, str] | None = None,
+    ) -> dict[str, Any]:
+        """Solve the PCB form from valid kinematics + circuit, export layout/KiCad/STEP/GLB, save stage."""
+        try:
+            valid_id = self.store.validate_project_id(project_id)
+        except ValueError as exc:
+            return _pcb_form_error_response(
+                project_id,
+                [_invalid_project_id_diag(exc)],
+                _pcb_verification_banner(None, self.catalog),
+            )
+
+        try:
+            inp = PcbFormInput(
+                board_length_mm=board_length_mm,
+                board_width_mm=board_width_mm,
+                corner_radius_mm=corner_radius_mm,
+                mounting_hole_dia_mm=mounting_hole_dia_mm,
+                target_layers=target_layers,  # type: ignore[arg-type]
+                edge_assignments=edge_assignments if edge_assignments is not None else {},
+            )
+        except ValidationError as exc:
+            return _pcb_form_error_response(
+                valid_id,
+                _validation_error_diags(exc),
+                _pcb_verification_banner(None, self.catalog),
+            )
+
+        state = self.store.load_or_create(valid_id)
+        kin_env = state.stages["kinematics_power"]
+        kinematics: KinematicsPowerResult | None = None
+        if kin_env.status == "valid" and kin_env.data is not None:
+            kinematics = KinematicsPowerResult.model_validate(kin_env.data)
+        circuit_env = state.stages["circuit"]
+        circuit: ExpandedCircuit | None = None
+        if circuit_env.data is not None and circuit_env.data.get("circuit") is not None:
+            circuit = ExpandedCircuit.model_validate(circuit_env.data["circuit"])
+
+        result = solve_pcb_form(
+            inp,
+            kinematics,
+            circuit,
+            self.catalog,
+            circuit_stage_status=circuit_env.status,
+        )
+        pcb_env = state.stages["pcb_form"]
+        if any(e.code == "UPSTREAM_STAGE_INVALID" for e in result.errors):
+            # Never overwrite (or bump) the pcb_form stage from a stale/missing upstream.
+            return _pcb_form_error_response(
+                valid_id,
+                _dump_diags(result.errors),
+                result.verification_banner,
+                revision=pcb_env.revision,
+            )
+
+        artifact_paths: dict[str, str] = {}
+        if not any(e.severity == "error" for e in result.errors):
+            assert circuit is not None  # guaranteed: no UPSTREAM_STAGE_INVALID
+            artifact_dir = self.store.project_dir(valid_id) / "artifacts" / "pcb"
+            artifact_dir.mkdir(parents=True, exist_ok=True)
+            layout_path = artifact_dir / "pcb_layout.json"
+            layout_path.write_text(
+                json.dumps(result.model_dump(mode="json"), ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+            kicad_path = export_kicad_pcb(
+                result, circuit, self.catalog, artifact_dir / "board.kicad_pcb"
+            )
+            cad = export_pcb_3d(result, artifact_dir)
+            artifact_paths = {
+                "pcb_layout.json": str(layout_path),
+                "board.kicad_pcb": str(kicad_path),
+                "pcb_assembly.step": cad.step_path,
+                "pcb_assembly.glb": cad.glb_path,
+            }
+
+        digest = self.store.compute_digest(
+            {"input": inp, "circuit_digest": circuit_env.input_digest}
+        )
+        staled = self.store.save_stage(
+            state, "pcb_form", result, digest, result.errors, result.warnings
+        )
+        return _pcb_form_response(
+            valid_id,
+            status=pcb_env.status,
+            revision=pcb_env.revision,
+            staled_downstream=staled,
+            board_mm=[
+                result.board_length_mm,
+                result.board_width_mm,
+                result.board_thickness_mm,
+            ],
+            target_layers=result.target_layers,
+            placement_count=len(result.placements),
+            mating_keepouts=[k.model_dump(mode="json") for k in result.mating_keepouts],
+            power_corridors=[c.model_dump(mode="json") for c in result.power_corridors],
+            pca9685_rotation_deg=result.pca9685_rotation_deg,
+            courtyard_area_ratio=result.courtyard_area_ratio,
+            artifact_paths=artifact_paths,
+            verification_banner=result.verification_banner,
+            errors=_dump_diags(result.errors),
+            warnings=_dump_diags(result.warnings),
+        )
+
     def project_status(self, project_id: str) -> dict[str, Any]:
         """Return a compact stage status, staleness, and open-error snapshot for a project."""
         try:
@@ -358,7 +546,7 @@ class YuanmengService:
 
 
 def create_mcp_server(workspace_dir: Path | None = None) -> MCPServer:
-    """Build the M1 MCP server with single-source instructions, 4 tools, and design_robot prompt."""
+    """Build the MCP server with single-source instructions, 5 tools, and design_robot prompt."""
     short_instructions, full_guide = load_workflow_guide()
     mcp = MCPServer(name="yuanmeng-mcp", instructions=short_instructions)
     service = YuanmengService(workspace_dir or Path.cwd())
@@ -434,6 +622,39 @@ def create_mcp_server(workspace_dir: Path | None = None) -> MCPServer:
             block_ids=block_ids,
             block_params=block_params,
             signal_overrides=signal_overrides,
+        )
+
+    @mcp.tool(
+        name="pcb_form_solve",
+        description=(
+            "Solve the main PCB form inside the body cavity (outline, 4 mounting holes, "
+            "semantic edge placement, mating keepouts, 4mm servo power corridors, PCA9685 "
+            "orientation, density) and export pcb_layout.json, board.kicad_pcb (no schematic "
+            "back-annotation), pcb_assembly.step and pcb_assembly.glb. Requires valid "
+            "kinematics_power and circuit stages."
+        ),
+    )
+    async def pcb_form_solve(
+        project_id: str,
+        board_length_mm: float | None = None,
+        board_width_mm: float | None = None,
+        corner_radius_mm: float = 3.0,
+        mounting_hole_dia_mm: float = 2.7,
+        target_layers: int = 2,
+        edge_assignments: dict[str, str] | None = None,
+    ) -> dict[str, Any]:
+        # The CAD export can take seconds (first build123d import); keep the event loop free.
+        return await anyio.to_thread.run_sync(
+            functools.partial(
+                service.pcb_form_solve,
+                project_id=project_id,
+                board_length_mm=board_length_mm,
+                board_width_mm=board_width_mm,
+                corner_radius_mm=corner_radius_mm,
+                mounting_hole_dia_mm=mounting_hole_dia_mm,
+                target_layers=target_layers,
+                edge_assignments=edge_assignments,
+            )
         )
 
     @mcp.tool(

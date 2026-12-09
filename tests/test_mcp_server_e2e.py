@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import json
 import os
+import queue
 import subprocess
 import sys
+import threading
+import time
 from pathlib import Path
 from typing import Any
 
@@ -179,14 +182,38 @@ def test_circuit_compose_before_kinematics_returns_upstream_error(
     assert any(err["code"] == "UPSTREAM_STAGE_INVALID" for err in blocked_circ["errors"])
 
 
+def _pump_lines(stream: Any, sink: queue.Queue[str | None]) -> None:
+    """Forward every line of ``stream`` into ``sink``; ``None`` marks EOF."""
+    try:
+        for line in iter(stream.readline, ""):
+            sink.put(line)
+    finally:
+        sink.put(None)
+
+
+def _start_pump(stream: Any) -> queue.Queue[str | None]:
+    sink: queue.Queue[str | None] = queue.Queue()
+    threading.Thread(target=_pump_lines, args=(stream, sink), daemon=True).start()
+    return sink
+
+
 def _read_jsonrpc_response(
-    stdout_stream: Any,
+    stdout_lines: queue.Queue[str | None],
     expected_id: int,
     collected_lines: list[str],
+    timeout_s: float = 60.0,
 ) -> dict[str, Any]:
+    deadline = time.monotonic() + timeout_s
     while True:
-        raw_line = stdout_stream.readline()
-        if raw_line == "":
+        remaining = deadline - time.monotonic()
+        try:
+            raw_line = stdout_lines.get(timeout=max(remaining, 0.0))
+        except queue.Empty:
+            raise AssertionError(
+                f"Timed out after {timeout_s}s waiting for JSON-RPC response id={expected_id}; "
+                f"collected={collected_lines!r}"
+            ) from None
+        if raw_line is None:
             raise AssertionError(
                 f"EOF on MCP stdout before receiving JSON-RPC response id={expected_id}; "
                 f"collected={collected_lines!r}"
@@ -205,11 +232,14 @@ def _read_jsonrpc_response(
 def test_mcp_stdio_subprocess_emits_only_valid_jsonrpc_on_stdout(
     tmp_path: Path,
 ) -> None:
-    """Launch python -m yuanmeng_mcp.server over stdio and verify JSON-RPC cleanliness, instructions, and prompt."""
+    """Launch the stdio server, run the M1 loop plus pcb_form_solve, and verify JSON-RPC-only stdout."""
     short_instructions, full_prompt = load_workflow_guide()
     assert short_instructions.strip()
     assert "catalog_query" in short_instructions
     assert "vendor_ref_pending_ee_review" in full_prompt
+    assert "`circuit_compose` → `pcb_form_solve`" in short_instructions
+    for repair_hint in ("EDGE_CONFLICT", "right_angle", ".kicad_sch", "kicad_pcb_disclaimer"):
+        assert repair_hint in full_prompt, repair_hint
 
     env = dict(os.environ)
     env.pop("PYTHONUTF8", None)
@@ -226,6 +256,8 @@ def test_mcp_stdio_subprocess_emits_only_valid_jsonrpc_on_stdout(
     assert proc.stdout is not None
     assert proc.stderr is not None
 
+    stdout_lines = _start_pump(proc.stdout)
+    stderr_lines = _start_pump(proc.stderr)
     collected_lines: list[str] = []
     try:
         # 1. initialize
@@ -242,7 +274,7 @@ def test_mcp_stdio_subprocess_emits_only_valid_jsonrpc_on_stdout(
         proc.stdin.write(json.dumps(init_req, ensure_ascii=False) + "\n")
         proc.stdin.flush()
 
-        init_resp = _read_jsonrpc_response(proc.stdout, 1, collected_lines)
+        init_resp = _read_jsonrpc_response(stdout_lines, 1, collected_lines)
         assert "result" in init_resp
         result = init_resp["result"]
         assert result.get("instructions") == short_instructions
@@ -266,7 +298,7 @@ def test_mcp_stdio_subprocess_emits_only_valid_jsonrpc_on_stdout(
         proc.stdin.write(json.dumps(prompts_req, ensure_ascii=False) + "\n")
         proc.stdin.flush()
 
-        prompts_resp = _read_jsonrpc_response(proc.stdout, 2, collected_lines)
+        prompts_resp = _read_jsonrpc_response(stdout_lines, 2, collected_lines)
         prompt_names = {p["name"] for p in prompts_resp["result"]["prompts"]}
         assert "design_robot" in prompt_names
 
@@ -283,7 +315,7 @@ def test_mcp_stdio_subprocess_emits_only_valid_jsonrpc_on_stdout(
         proc.stdin.write(json.dumps(prompt_get_req, ensure_ascii=False) + "\n")
         proc.stdin.flush()
 
-        prompt_get_resp = _read_jsonrpc_response(proc.stdout, 4, collected_lines)
+        prompt_get_resp = _read_jsonrpc_response(stdout_lines, 4, collected_lines)
         messages = prompt_get_resp["result"]["messages"]
         assert len(messages) >= 1
         prompt_text = messages[0]["content"]["text"]
@@ -300,13 +332,14 @@ def test_mcp_stdio_subprocess_emits_only_valid_jsonrpc_on_stdout(
         proc.stdin.write(json.dumps(tools_req, ensure_ascii=False) + "\n")
         proc.stdin.flush()
 
-        tools_resp = _read_jsonrpc_response(proc.stdout, 3, collected_lines)
+        tools_resp = _read_jsonrpc_response(stdout_lines, 3, collected_lines)
         tool_names = {t["name"] for t in tools_resp["result"]["tools"]}
         assert {
             "catalog_query",
             "kinematics_and_power_solve",
             "circuit_compose",
             "project_status",
+            "pcb_form_solve",
         }.issubset(tool_names)
 
         # 5. tools/call -> kinematics_and_power_solve with Chinese name on native Windows locale
@@ -333,7 +366,7 @@ def test_mcp_stdio_subprocess_emits_only_valid_jsonrpc_on_stdout(
         proc.stdin.write(json.dumps(kin_call_req, ensure_ascii=False) + "\n")
         proc.stdin.flush()
 
-        kin_call_resp = _read_jsonrpc_response(proc.stdout, 5, collected_lines)
+        kin_call_resp = _read_jsonrpc_response(stdout_lines, 5, collected_lines)
         kin_result = kin_call_resp["result"]
         assert kin_result.get("isError") is not True
         kin_payload = kin_result.get("structuredContent") or json.loads(
@@ -359,7 +392,7 @@ def test_mcp_stdio_subprocess_emits_only_valid_jsonrpc_on_stdout(
         proc.stdin.write(json.dumps(circ_call_req, ensure_ascii=False) + "\n")
         proc.stdin.flush()
 
-        circ_call_resp = _read_jsonrpc_response(proc.stdout, 6, collected_lines)
+        circ_call_resp = _read_jsonrpc_response(stdout_lines, 6, collected_lines)
         circ_result = circ_call_resp["result"]
         assert circ_result.get("isError") is not True
         circ_payload = circ_result.get("structuredContent") or json.loads(
@@ -371,17 +404,53 @@ def test_mcp_stdio_subprocess_emits_only_valid_jsonrpc_on_stdout(
         assert circ_payload["bom_count"] > 0
         assert "待电子工程师复核" in circ_payload["verification_banner"]
 
+        # 7. tools/call -> pcb_form_solve with default args (first build123d import + STEP/GLB)
+        pcb_call_req = {
+            "jsonrpc": "2.0",
+            "id": 7,
+            "method": "tools/call",
+            "params": {
+                "name": "pcb_form_solve",
+                "arguments": {"project_id": "stdio_live_pet"},
+            },
+        }
+        proc.stdin.write(json.dumps(pcb_call_req, ensure_ascii=False) + "\n")
+        proc.stdin.flush()
+
+        pcb_call_resp = _read_jsonrpc_response(
+            stdout_lines, 7, collected_lines, timeout_s=180.0
+        )
+        pcb_result = pcb_call_resp["result"]
+        assert pcb_result.get("isError") is not True, pcb_result
+        pcb_payload = pcb_result.get("structuredContent") or json.loads(
+            pcb_result["content"][0]["text"]
+        )
+        assert pcb_payload["project_id"] == "stdio_live_pet"
+        assert pcb_payload["status"] == "valid", pcb_payload["errors"]
+        assert pcb_payload["errors"] == []
+        assert pcb_payload["kicad_pcb_disclaimer"].strip()
+        assert "vendor_ref_pending_ee_review" in pcb_payload["verification_banner"]
+        pcb_artifacts = dict(pcb_payload["artifact_paths"])
+
         proc.stdin.close()
-        remaining_stdout = proc.stdout.read()
-        stderr_output = proc.stderr.read()
-        returncode = proc.wait(timeout=10)
+        remaining_stdout: list[str] = []
+        while (line := stdout_lines.get(timeout=30)) is not None:
+            remaining_stdout.append(line)
+        returncode = proc.wait(timeout=30)
     finally:
         if proc.poll() is None:
             proc.kill()
             proc.wait(timeout=5)
 
+    stderr_chunks: list[str] = []
+    try:
+        while (chunk := stderr_lines.get(timeout=10)) is not None:
+            stderr_chunks.append(chunk)
+    except queue.Empty:
+        pass
+    stderr_output = "".join(stderr_chunks)
     assert returncode == 0, f"Server exited with {returncode}; stderr={stderr_output!r}"
-    for extra_line in remaining_stdout.splitlines():
+    for extra_line in remaining_stdout:
         stripped = extra_line.strip()
         if not stripped:
             continue
@@ -399,6 +468,10 @@ def test_mcp_stdio_subprocess_emits_only_valid_jsonrpc_on_stdout(
     assert "待电子工程师复核" in (
         tmp_path / "projects" / "stdio_live_pet" / "artifacts" / "circuit" / "bom.csv"
     ).read_text(encoding="utf-8")
+    pcb_dir = tmp_path / "projects" / "stdio_live_pet" / "artifacts" / "pcb"
+    for name in PCB_ARTIFACTS:
+        assert Path(pcb_artifacts[name]) == pcb_dir / name
+        assert (pcb_dir / name).stat().st_size > 0, name
 
 
 def test_malformed_inputs_return_invalid_input_without_mutating_valid_state(
@@ -527,3 +600,126 @@ def test_unknown_catalog_ids_return_unknown_catalog_item(
         for err in bad_bat["errors"]
     )
 
+
+
+# --------------------------------------------------------------------------- M2 pcb_form_solve
+
+PCB_ARTIFACTS = ("pcb_layout.json", "board.kicad_pcb", "pcb_assembly.step", "pcb_assembly.glb")
+
+DEMO_KINEMATICS: dict[str, Any] = {
+    "name": "pet",
+    "target_length_mm": 120.0,
+    "target_width_mm": 80.0,
+    "actuator_id": "mg90s",
+    "battery_id": "lipo_2s_800mah_20c_xt30",
+    "hip_spacing_x_mm": 84.0,
+    "hip_spacing_y_mm": 64.0,
+    "thigh_length_mm": 45.0,
+    "shin_length_mm": 48.0,
+}
+
+
+def _usbc_xy(pcb_res: dict[str, Any]) -> tuple[float, float]:
+    layout = json.loads(
+        Path(pcb_res["artifact_paths"]["pcb_layout.json"]).read_text(encoding="utf-8")
+    )
+    usbc = next(p for p in layout["placements"] if p["local_ref"] == "J_USBC")
+    return usbc["x_mm"], usbc["y_mm"]
+
+
+def test_m1_m2_e2e_usb_linkage_conflict_and_stale(tmp_path: Path) -> None:
+    """M1 -> pcb_form_solve: exports, USB-C edge move, EDGE_CONFLICT failed save, upstream staleness."""
+    svc = YuanmengService(tmp_path)
+    pid = "pet_m2_e2e"
+
+    # 1. demo kinematics + circuit + pcb_form_solve -> valid with the 4 artifacts
+    assert svc.kinematics_and_power_solve(project_id=pid, **DEMO_KINEMATICS)["status"] == "valid"
+    assert svc.circuit_compose(project_id=pid, block_ids=MANDATORY_BLOCKS)["status"] == "valid"
+    pcb1 = svc.pcb_form_solve(project_id=pid)
+    assert pcb1["project_id"] == pid
+    assert pcb1["status"] == "valid", pcb1["errors"]
+    assert pcb1["revision"] == 1
+    assert pcb1["errors"] == []
+    assert pcb1["target_layers"] == 2
+    assert len(pcb1["board_mm"]) == 3 and pcb1["board_mm"][2] == pytest.approx(1.6)
+    assert pcb1["placement_count"] > 0
+    assert pcb1["mating_keepouts"] and pcb1["power_corridors"]
+    assert all(c["passed"] for c in pcb1["power_corridors"])
+    assert pcb1["pca9685_rotation_deg"] in (0.0, 90.0, 180.0, 270.0)
+    assert pcb1["courtyard_area_ratio"] > 0
+    assert pcb1["kicad_pcb_disclaimer"].strip()
+    assert "vendor_ref_pending_ee_review" in pcb1["verification_banner"]
+    assert set(PCB_ARTIFACTS).issubset(pcb1["artifact_paths"])
+    for name in PCB_ARTIFACTS:
+        path = Path(pcb1["artifact_paths"][name])
+        assert path.exists() and path.stat().st_size > 0, name
+        assert path.parent == tmp_path / "projects" / pid / "artifacts" / "pcb"
+    usbc_before = _usbc_xy(pcb1)
+
+    # 2. swap USB-C and battery connector slots -> valid revision 2, USB-C moved
+    pcb2 = svc.pcb_form_solve(
+        project_id=pid,
+        edge_assignments={"usb_c": "rear_right", "battery_conn": "rear_center"},
+    )
+    assert pcb2["status"] == "valid", pcb2["errors"]
+    assert pcb2["revision"] == 2
+    assert _usbc_xy(pcb2) != usbc_before
+
+    # 3. USB-C on the left edge clashes with the servo bank -> saved as failed (Ruling 2)
+    pcb3 = svc.pcb_form_solve(project_id=pid, edge_assignments={"usb_c": "left"})
+    assert pcb3["status"] == "failed"
+    assert pcb3["revision"] == 3
+    assert any(e["code"] == "EDGE_CONFLICT" for e in pcb3["errors"])
+    assert pcb3["kicad_pcb_disclaimer"].strip()
+    st3 = svc.project_status(project_id=pid)
+    assert st3["stages"]["pcb_form"]["status"] == "failed"
+    assert st3["stages"]["pcb_form"]["revision"] == 3
+    assert any(
+        e["stage"] == "pcb_form" and e["code"] == "EDGE_CONFLICT" for e in st3["open_errors"]
+    )
+
+    # 4. upgrade the servo -> circuit and pcb_form stale; pcb_form_solve is blocked, not saved
+    kin2 = svc.kinematics_and_power_solve(
+        project_id=pid, **{**DEMO_KINEMATICS, "actuator_id": "mg92b"}
+    )
+    assert kin2["status"] == "valid"
+    assert {"circuit", "pcb_form"}.issubset(kin2["staled_downstream"])
+    st4 = svc.project_status(project_id=pid)
+    assert st4["stages"]["circuit"]["status"] == "stale"
+    assert st4["stages"]["pcb_form"]["status"] == "stale"
+    blocked = svc.pcb_form_solve(project_id=pid)
+    assert blocked["status"] == "failed"
+    assert any(e["code"] == "UPSTREAM_STAGE_INVALID" for e in blocked["errors"])
+    assert blocked["revision"] == 3
+    assert blocked["artifact_paths"] == {}
+    st5 = svc.project_status(project_id=pid)
+    assert st5["stages"]["pcb_form"] == st4["stages"]["pcb_form"]
+
+
+def test_pcb_form_solve_invalid_input_does_not_mutate(tmp_path: Path) -> None:
+    """Invalid PcbFormInput or project_id returns failed without touching any stage."""
+    svc = YuanmengService(tmp_path)
+    pid = "pcb_invalid_guard"
+    assert svc.kinematics_and_power_solve(project_id=pid, **DEMO_KINEMATICS)["status"] == "valid"
+    assert svc.circuit_compose(project_id=pid, block_ids=MANDATORY_BLOCKS)["status"] == "valid"
+    baseline = svc.project_status(project_id=pid)
+
+    bad = svc.pcb_form_solve(project_id=pid, board_length_mm=-5)
+    assert bad["status"] == "failed"
+    assert bad["revision"] == 0
+    assert bad["staled_downstream"] == []
+    assert bad["artifact_paths"] == {}
+    assert bad["kicad_pcb_disclaimer"].strip()
+    assert any(
+        e["code"] == "INVALID_INPUT" and e["field"] == "board_length_mm" for e in bad["errors"]
+    )
+
+    bad_layers = svc.pcb_form_solve(project_id=pid, target_layers=3)
+    assert any(e["code"] == "INVALID_INPUT" for e in bad_layers["errors"])
+
+    bad_pid = svc.pcb_form_solve(project_id="../escape")
+    assert bad_pid["status"] == "failed"
+    assert any(e["code"] == "INVALID_PROJECT_ID" for e in bad_pid["errors"])
+
+    assert svc.project_status(project_id=pid) == baseline
+    assert not (tmp_path / "projects" / pid / "artifacts" / "pcb").exists()

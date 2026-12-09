@@ -10,7 +10,7 @@ readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
     "pydantic>=2.9",
-    "mcp>=1.2",
+    "mcp>=2.3",
     "build123d>=0.14.0",
 ]
 
