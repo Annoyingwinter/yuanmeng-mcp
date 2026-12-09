@@ -11,8 +11,8 @@
 - **唯一设计规范（最高裁决依据）**：`docs/superpowers/specs/2026-12-06-ai-hardware-platform-prototype-design.md`（若实施计划与设计文档冲突，以设计文档为准）。
 - **里程碑拆分与进度**：
   - **M1（已完成并合入 `main`）**：核心工程 SSOT + 精选库与 5 个必备子电路块 + 8-DOF 运动学/内腔/5 规则功率校核 + 声明式 `circuit_compose` 与 ERC + MCP `stdio` 服务 + dev-only Node `elkjs` 布局检查。计划文件：`docs/superpowers/plans/2026-12-06-m1-core-circuit-loop.md`。
-  - **M2（下一步）**：`pcb_form_solve` + KiCad 封装几何定义与许可归属 + 3D 插头禁布包络 + 4mm 电源走廊与飞线交叉优选 + `build123d` 整板 STEP/GLB + 纯 Python `.kicad_pcb` 导出。计划文件：`docs/superpowers/plans/2026-12-08-m2-pcb-form-and-kicad-export.md`。
-  - **M3（待规划）**：`build123d` 参数化底壳/上盖/过线槽/四条腿 + 4 端点及过渡路径两级加速干涉检查（≤ 30s）+ 精确三维重心 + `robot.urdf` 导出。
+  - **M2（已完成并合入 `main`）**：`pcb_form_solve` + 21 个 KiCad 8.0.9 官方封装（SHA-256 锁定 + CC-BY-SA 4.0 许可归属）+ 3D 插头禁布包络 + 4mm 内侧电源走廊与 PCA9685 飞线交叉优选 + `build123d` 整板 STEP/GLB + 纯 Python `.kicad_pcb` 导出（95 项测试通过；人工嘉立创 EDA 专业版导入抽检由负责人执行）。计划文件：`docs/superpowers/plans/2026-12-08-m2-pcb-form-and-kicad-export.md`。
+  - **M3（下一步，待规划）**：`build123d` 参数化底壳/上盖/过线槽/四条腿 + 4 端点及过渡路径两级加速干涉检查（≤ 30s）+ 精确三维重心 + `robot.urdf` 导出。前置修正项：写上盖净高前需对照 Amass 官方手册修正 `components.json` 中 `conn_xt30pw_m` 的 `14 mm` 高度（卧式 XT30PW-M 本体高度约 `5.2 mm`）。
   - **M4（待规划）**：3 个可选外设子电路块（摄像头/音频/IMU）+ 本地离线 `three.js`/`ELK.js`（2A+ 混合符号 + 一键导出 SVG）工作台 + WebSocket 热刷新 + Claude Code 插件打包。
   - **并行非软件线**：外部电子工程师复核 `src/yuanmeng_mcp/catalog/data/blocks/` 下所有参考子电路块（复核签字前状态一律维持 `vendor_ref_pending_ee_review`）。
 
@@ -83,6 +83,7 @@
   ```powershell
   uv run pytest -v
   ```
+  *Windows 提示*：若 Antigravity 或其他客户端正运行 `.venv\Scripts\yuanmeng-mcp.exe` 导致 `uv` 重装报错（`os error 32`），改用 `uv run --no-sync pytest -v`。
 - **检查分发 wheel 是否干净（不含 `tests/elk_ci` 或隐私文件）**：
   ```powershell
   uv build --wheel
