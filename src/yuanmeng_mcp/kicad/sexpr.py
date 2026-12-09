@@ -15,6 +15,11 @@ SExpr: TypeAlias = "str | list[SExpr]"
 
 _SPECIAL = set('()"') | set(" \t\r\n")
 
+# KiCad's DSNLEXER decodes these escapes inside quoted strings, and OUTPUTFORMATTER::Quotes
+# writes them; any other backslash sequence is kept as literal text.
+_DECODE = {"\\": "\\", '"': '"', "n": "\n", "r": "\r", "t": "\t"}
+_ENCODE = str.maketrans({"\\": "\\\\", '"': '\\"', "\n": "\\n", "\r": "\\r", "\t": "\\t"})
+
 
 def _tokenize(text: str) -> list[tuple[str, str]]:
     tokens: list[tuple[str, str]] = []
@@ -40,9 +45,8 @@ def _tokenize(text: str) -> list[tuple[str, str]]:
                     if i + 1 >= n:
                         raise ValueError("unterminated escape in quoted string")
                     nxt = text[i + 1]
-                    if nxt in ("\\", '"'):
-                        # KiCad escapes only backslash and double quote.
-                        buf.append(nxt)
+                    if nxt in _DECODE:
+                        buf.append(_DECODE[nxt])
                         i += 2
                     else:
                         # Any other backslash sequence is literal text.
@@ -104,9 +108,7 @@ def _atom_text(atom: str) -> str:
     )
     if not needs_quote:
         return atom
-    # KiCad's format escapes only backslash and double quote.
-    escaped = atom.replace("\\", "\\\\").replace('"', '\\"')
-    return f'"{escaped}"'
+    return f'"{atom.translate(_ENCODE)}"'
 
 
 def dump_sexpr(node: SExpr, indent: int = 0) -> str:

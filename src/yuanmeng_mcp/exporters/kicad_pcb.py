@@ -40,6 +40,14 @@ GENERATOR_VERSION = "0.2"
 MOUNTING_HOLE_FOOTPRINT = "MountingHole:MountingHole_2.7mm_M2.5"
 EDGE_TOLERANCE_MM = 0.001
 
+# Fixed disclosure carried inside the board file itself (shown on the KiCad / EasyEDA sheet).
+TITLE_BLOCK_TITLE = "yuanmeng_mcp quadruped desk-pet main board (v1 placement export)"
+TITLE_BLOCK_COMMENTS = (
+    "vendor_ref_pending_ee_review: reference circuit blocks are unverified; have an electronics "
+    "engineer review before fabrication.",
+    "No .kicad_sch exported: no schematic back-annotation; placement and ratsnest only, no traces.",
+)
+
 # Pin-row net names that mean "no copper net on this pad".
 _NO_NET_NAMES = frozenset({"", "UNCONNECTED"})
 _DROPPED_TAGS = frozenset({"version", "generator", "generator_version", "layer"})
@@ -407,6 +415,11 @@ def build_kicad_pcb_text(pcb: PcbFormResult, circuit: ExpandedCircuit, catalog: 
         ["generator_version", _q(GENERATOR_VERSION)],
         ["general", ["thickness", _num(pcb.board_thickness_mm)], ["legacy_teardrops", "no"]],
         ["paper", _q("A4")],
+        [
+            "title_block",
+            ["title", _q(TITLE_BLOCK_TITLE)],
+            *(["comment", str(i), _q(text)] for i, text in enumerate(TITLE_BLOCK_COMMENTS, start=1)),
+        ],
         _layers(pcb.target_layers),
         ["setup", ["pad_to_mask_clearance", "0"], ["allow_soldermask_bridges_in_footprints", "no"]],
         ["net", "0", _q("")],

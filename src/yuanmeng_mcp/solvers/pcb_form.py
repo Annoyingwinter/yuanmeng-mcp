@@ -28,7 +28,7 @@ from dataclasses import dataclass
 from functools import lru_cache
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from yuanmeng_mcp.catalog.loader import CatalogRepository
 from yuanmeng_mcp.kicad.footprint import _layer_points
@@ -87,7 +87,9 @@ BATTERY_CONNECTOR_IDS = frozenset({"conn_xt30pw_m", "conn_ph20_2p"})
 SERVO_GROUPS = ("servo_headers_left", "servo_headers_right")
 
 HOLE_INSET_MM = 4.0
-HOLE_KEEPOUT_RADIUS_MM = 2.8
+HOLE_KEEPOUT_RADIUS_MM = 2.8  # minimum keepout radius (M2.5 screw head, 2.7 mm drill)
+HOLE_KEEPOUT_CLEARANCE_MM = 1.45  # keepout radius >= drill / 2 + this (2.7 mm drill -> 2.8)
+HOLE_DRILL_MAX_MM = 4.0  # covers M3 clearance holes (3.2-3.4 mm)
 HOLE_PLACEMENT_GAP_MM = 0.5  # extra clearance used when placing holes and banks (Ruling 6)
 
 # Interior phase (servo buck / bulk cap / PCA9685), recognised by (block_id, local_ref).
@@ -134,9 +136,24 @@ class PcbFormInput(BaseModel):
     board_width_mm: float | None = Field(default=None, gt=0, allow_inf_nan=False)
     board_thickness_mm: float = Field(default=1.6, gt=0, allow_inf_nan=False)
     corner_radius_mm: float = Field(default=3.0, ge=0, allow_inf_nan=False)
-    mounting_hole_dia_mm: float = Field(default=2.7, gt=0, allow_inf_nan=False)
+    mounting_hole_dia_mm: float = Field(default=2.7, gt=0, le=HOLE_DRILL_MAX_MM, allow_inf_nan=False)
     target_layers: Literal[2, 4] = 2
     edge_assignments: dict[str, EdgeSlot] = Field(default_factory=dict)
+
+    @field_validator("edge_assignments")
+    @classmethod
+    def _known_edge_groups(cls, value: dict[str, EdgeSlot]) -> dict[str, EdgeSlot]:
+        unknown = sorted(set(value) - set(DEFAULT_EDGE_ASSIGNMENTS))
+        if unknown:
+            raise ValueError(
+                f"unknown edge_assignments keys {unknown}; valid keys: {sorted(DEFAULT_EDGE_ASSIGNMENTS)}"
+            )
+        return value
+
+
+def hole_keepout_radius(drill_mm: float) -> float:
+    """Mounting-hole keepout radius: at least 2.8 mm, growing with the drill."""
+    return round(max(HOLE_KEEPOUT_RADIUS_MM, drill_mm / 2 + HOLE_KEEPOUT_CLEARANCE_MM), 6)
 
 
 class MountingHole(BaseModel):
@@ -348,9 +365,9 @@ def _slot_third_span(slot: str, width: float) -> tuple[float, float] | None:
     return (index * width / 3.0, (index + 1) * width / 3.0)
 
 
-def _edge_clear_span(edge_len: float) -> tuple[float, float]:
+def _edge_clear_span(edge_len: float, keepout: float) -> tuple[float, float]:
     """Along-edge span that leaves corner holes at the 4.0 mm inset clear (keepout + gap)."""
-    margin = HOLE_INSET_MM + HOLE_KEEPOUT_RADIUS_MM + HOLE_PLACEMENT_GAP_MM
+    margin = HOLE_INSET_MM + keepout + HOLE_PLACEMENT_GAP_MM
     return (margin, edge_len - margin)
 
 
@@ -376,6 +393,7 @@ class _Board:
     width: float
     thickness: float
     corner_radius: float = 0.0
+    hole_keepout: float = HOLE_KEEPOUT_RADIUS_MM
 
 
 def _diag(code: str, message: str, field: str | None = None, suggestion: str | None = None,
@@ -427,7 +445,7 @@ def _esp32_keepout_span(parts: list[_EdgePart], board: _Board) -> tuple[Edge, fl
     zone = _rect_to_board(part.fp.keepout_zones_mm[0], 0.0, 0.0, rot)
     span = _slot_third_span(part.slot, board.width)
     assert span is not None
-    lo, hi = _edge_clear_span(board.width)
+    lo, hi = _edge_clear_span(board.width, board.hole_keepout)
     half = (occ[3] - occ[1]) / 2
     centre = min(max((span[0] + span[1]) / 2, lo + half), hi - half)
     offset = centre - (occ[1] + occ[3]) / 2
@@ -500,7 +518,7 @@ def _mounting_holes(board: _Board, drill_mm: float, obstacles: list[Rect]) -> li
     grows until the keepout square plus a 0.5 mm gap clears every ``obstacle`` (rear/front edge
     part occupancy and the antenna keepout). Rear holes move towards +X, front holes towards -X."""
     L, W, d = board.length, board.width, HOLE_INSET_MM
-    reach = HOLE_KEEPOUT_RADIUS_MM + HOLE_PLACEMENT_GAP_MM
+    reach = board.hole_keepout + HOLE_PLACEMENT_GAP_MM
     holes = []
     for hid, step, y in (("H1", 1, d), ("H2", 1, W - d), ("H3", -1, W - d), ("H4", -1, d)):
         x = d if step > 0 else L - d
@@ -512,7 +530,7 @@ def _mounting_holes(board: _Board, drill_mm: float, obstacles: list[Rect]) -> li
             x = max(o[2] for o in hits) + reach if step > 0 else min(o[0] for o in hits) - reach
         x = min(max(x, d), max(L - d, d))
         holes.append(MountingHole(id=hid, x_mm=x, y_mm=y, drill_mm=drill_mm,
-                                  keepout_radius_mm=HOLE_KEEPOUT_RADIUS_MM))
+                                  keepout_radius_mm=board.hole_keepout))
     return holes
 
 
@@ -581,7 +599,7 @@ def _place_point_edge(edge: Edge, parts: list[_EdgePart], board: _Board
     items.sort(key=lambda it: it[0])
     widths = [it[1] for it in items]
     total = sum(widths)
-    clo, chi = _edge_clear_span(board.width)
+    clo, chi = _edge_clear_span(board.width, board.hole_keepout)
     olo, ohi = _edge_outline_span(board.width, board.corner_radius)
     overflow = 0.0
     if total <= chi - clo + _EPS:
@@ -675,13 +693,38 @@ def _place_edge_parts(
     if antenna is not None:
         obstacles.append(_zone_rect(antenna))
     holes = _mounting_holes(board, drill_mm, obstacles)
-    reach = HOLE_KEEPOUT_RADIUS_MM + HOLE_PLACEMENT_GAP_MM
+    reach = board.hole_keepout + HOLE_PLACEMENT_GAP_MM
     span = (max(h.x_mm for h in holes[:2]) + reach, min(h.x_mm for h in holes[2:]) - reach)
     for group in SERVO_GROUPS:
         parts = groups.get(group, [])
         if parts:
-            placements.extend(_place_servo_bank(_slot_edge(parts[0].slot), parts, board, span))
+            edge = _slot_edge(parts[0].slot)
+            bank_span = _bank_span(edge, parts, board, span, obstacles)
+            placements.extend(_place_servo_bank(edge, parts, board, bank_span))
     return placements, antenna, holes, warnings
+
+
+def _bank_span(edge: Edge, parts: list[_EdgePart], board: _Board, span: tuple[float, float],
+               obstacles: list[Rect]) -> tuple[float, float]:
+    """Shrink the bank's X span so the bank plus its inboard corridor band clears the rear/front
+    edge parts (e.g. a module beside deep right-angle headers); ``span`` is the hole-to-hole span.
+    If the shrunk span cannot hold the bank, ``span`` is kept and the corridor check reports it."""
+    boxes = [footprint_board_aabb(p.fp, 0.0, 0.0, _edge_rotation(p, edge)) for p in parts]
+    depth = max(b[3] - b[1] for b in boxes)
+    reach = depth + CORRIDOR_MIN_WIDTH_MM + CORRIDOR_RESERVE_MARGIN_MM
+    y0, y1 = (board.width - reach, board.width) if edge == "left" else (0.0, reach)
+    lo, hi = span
+    mid = (lo + hi) / 2
+    for o in obstacles:
+        if min(o[3], y1) - max(o[1], y0) <= _EPS or min(o[2], hi) - max(o[0], lo) <= _EPS:
+            continue
+        if (o[0] + o[2]) / 2 >= mid:
+            hi = min(hi, o[0] - HOLE_PLACEMENT_GAP_MM)
+        else:
+            lo = max(lo, o[2] + HOLE_PLACEMENT_GAP_MM)
+    if hi - lo < sum(b[2] - b[0] for b in boxes) - _EPS:
+        return span
+    return lo, hi
 
 
 def _zone_rect(z: KeepoutZone2D) -> Rect:
@@ -835,7 +878,10 @@ def _side_name(group: str) -> str:
 
 def _bank_info(group: str, placements: list[PlacedComponent], groups: dict[str, list[_EdgePart]],
                board: _Board) -> tuple[Rect, Rect, tuple[float, float]] | None:
-    """(bank AABB, corridor reservation strip, buck anchor) for a servo bank on a side edge."""
+    """(bank AABB, corridor reservation strip, buck anchor) for a servo bank on a side edge.
+
+    The corridor band is reserved inboard of the bank's inner courtyard edge: the header
+    courtyards (and their GND/PWM pads) are the corridor's outer boundary, never corridor."""
     refs = {p.comp.refdes for p in groups.get(group, [])}
     boxes = [p.courtyard_board_mm for p in placements if p.refdes in refs]
     if not boxes:
@@ -845,9 +891,9 @@ def _bank_info(group: str, placements: list[PlacedComponent], groups: dict[str, 
     band = CORRIDOR_MIN_WIDTH_MM + CORRIDOR_RESERVE_MARGIN_MM
     mid_x = (bank[0] + bank[2]) / 2
     if _slot_edge(groups[group][0].slot) == "left":
-        inner = min(bank[1], board.width - band)
+        inner = bank[1] - band
         return bank, (bank[0], inner, bank[2], board.width), (mid_x, inner)
-    inner = max(bank[3], band)
+    inner = bank[3] + band
     return bank, (bank[0], 0.0, bank[2], inner), (mid_x, inner)
 
 
@@ -1155,10 +1201,13 @@ def evaluate_power_corridors(
 
     The current flows along the bank (X). The corridor runs from the bulk cap's centre X to the
     far end of its bank, and over the whole bank when the cap sits within the bank's X span (the
-    current then flows both ways); across it (Y) the clear width is the widest strip containing the line
-    through the bank's rail pads that no foreign obstacle intersects over that whole X range.
-    Obstacles are every placement except the rail's own path (the bank headers, the bulk cap and
-    the inductor on the rail net), the hole keepout squares and the antenna zone.
+    current then flows both ways). Across it (Y) the clear width is measured from the bank's inner
+    courtyard edge inward: the header courtyards are the corridor's outer boundary (their GND/PWM
+    pads block a rail running along X), so none of the header depth counts as corridor. The width
+    is the free space up to the nearest obstacle over that whole X range; an obstacle straddling
+    the inner edge leaves no corridor. Obstacles are every placement except the rail's own path
+    (the bank headers, the bulk cap and the inductor on the rail net), the hole keepout squares
+    and the antenna zone.
     """
     net = _Netlist(circuit)
     by_key = {(p.block_id, p.local_ref): p for p in result.placements}
@@ -1175,33 +1224,34 @@ def evaluate_power_corridors(
         own = {p.refdes for p in bank} | {cap.refdes}
         own |= {r.refdes for r in net.by_net.get(rail, [])
                 if r.refdes in comps and comps[r.refdes].category == "inductor"}
-        pads = []
-        for p in bank:
-            fp = catalog.get_footprint(p.kicad_footprint_ref)
-            for row in net.by_ref.get(p.refdes, []):
-                if row.net_name == rail and (xy := _pad_board_xy(
-                        fp, row.pin_num, p.x_mm, p.y_mm, p.rotation_deg)) is not None:
-                    pads.append(xy)
-        y_ref = sum(q[1] for q in pads) / len(pads) if pads else _centre(bank[0].courtyard_board_mm)[1]
         cap_x = _centre(cap.courtyard_board_mm)[0]
         bx0 = min(p.courtyard_board_mm[0] for p in bank)
         bx1 = max(p.courtyard_board_mm[2] for p in bank)
         xa, xb = min(cap_x, bx0), max(cap_x, bx1)
+        bank_left = sum(_centre(p.courtyard_board_mm)[1] for p in bank) / len(bank) > W / 2
         obstacles = [(p.refdes, p.courtyard_board_mm) for p in result.placements
                      if p.refdes not in own]
         obstacles += [(h.id, _hole_square(h)) for h in result.mounting_holes]
         if result.antenna_keepout is not None:
             obstacles.append(("antenna_keepout", _zone_rect(result.antenna_keepout)))
-        lo, hi, lo_by, hi_by = 0.0, W, "board edge", "board edge"
+        bank_name = f"{bank[0].refdes}..{bank[-1].refdes} courtyard"
+        if bank_left:  # bank on the left (high-Y) edge: corridor grows towards -Y
+            hi, hi_by = min(p.courtyard_board_mm[1] for p in bank), bank_name
+            lo, lo_by = 0.0, "board edge"
+        else:  # bank on the right (low-Y) edge: corridor grows towards +Y
+            lo, lo_by = max(p.courtyard_board_mm[3] for p in bank), bank_name
+            hi, hi_by = W, "board edge"
+        inner = hi if bank_left else lo
         for name, o in obstacles:
             if min(o[2], xb) - max(o[0], xa) <= _EPS:
                 continue
-            if o[1] < y_ref < o[3]:
-                lo, hi, lo_by, hi_by = y_ref, y_ref, name, name
+            if o[1] < inner - _EPS and o[3] > inner + _EPS:
+                # Straddles the bank's inner edge: no corridor at all.
+                lo, hi, lo_by, hi_by = inner, inner, name, name
                 break
-            if o[3] <= y_ref and o[3] > lo:
+            if bank_left and o[3] <= inner + _EPS and o[3] > lo:
                 lo, lo_by = o[3], name
-            elif o[1] >= y_ref and o[1] < hi:
+            elif not bank_left and o[1] >= inner - _EPS and o[1] < hi:
                 hi, hi_by = o[1], name
         width = hi - lo
         passed = width >= CORRIDOR_MIN_WIDTH_MM
@@ -1299,15 +1349,11 @@ def solve_pcb_form(
             errors.append(_diag("BOARD_EXCEEDS_CAVITY",
                                 f"{name}={value:.2f} exceeds the body cavity maximum {limit:.2f} mm.",
                                 field=name, suggestion=f"Use {name} <= {limit:.2f} or leave it unset."))
-    unknown = sorted(set(inp.edge_assignments) - set(DEFAULT_EDGE_ASSIGNMENTS))
-    if unknown:
-        errors.append(_diag("INVALID_INPUT", f"Unknown edge_assignments keys: {unknown}.",
-                            field="edge_assignments",
-                            suggestion=f"Valid keys: {sorted(DEFAULT_EDGE_ASSIGNMENTS)}."))
     if errors:
         return failed(errors, length, width, cavity)
 
-    board = _Board(length, width, inp.board_thickness_mm, inp.corner_radius_mm)
+    board = _Board(length, width, inp.board_thickness_mm, inp.corner_radius_mm,
+                   hole_keepout_radius(inp.mounting_hole_dia_mm))
     assignments: dict[str, str] = {**DEFAULT_EDGE_ASSIGNMENTS, **inp.edge_assignments}
     groups, warnings = _collect_edge_parts(circuit, catalog, assignments)
     conflicts = _edge_conflicts(assignments, groups, board)

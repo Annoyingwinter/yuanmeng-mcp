@@ -26,3 +26,5 @@ uv run yuanmeng-mcp
 ## M2: PCB form and export artifacts
 
 `pcb_form_solve` writes `board.kicad_pcb`, `pcb_assembly.step`, `pcb_assembly.glb` and `pcb_layout.json` into the project directory. The STEP/GLB are generated with `build123d` (a simplified form/clearance model). On first install, `uv` downloads the OpenCascade (OCP) wheel, which is several hundred MB.
+
+- **No schematic back-annotation (known v1 limitation)**: v1 exports no `.kicad_sch`. `board.kicad_pcb` carries placement and ratsnest only (no traces), so EasyEDA Pro / KiCad can route it but get no schematic back-annotation. All reference circuit blocks remain `vendor_ref_pending_ee_review` until an electrical engineer signs off; the same notice is written into the board file's title block.

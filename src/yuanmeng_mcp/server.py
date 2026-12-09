@@ -5,6 +5,9 @@ from __future__ import annotations
 import argparse
 import functools
 import json
+import os
+import shutil
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -31,6 +34,7 @@ from yuanmeng_mcp.solvers.kinematics import (
 from yuanmeng_mcp.solvers.pcb_form import (
     KICAD_PCB_DISCLAIMER,
     PcbFormInput,
+    PcbFormResult,
     _banner as _pcb_verification_banner,
     solve_pcb_form,
 )
@@ -187,6 +191,61 @@ def _pcb_form_error_response(
         errors=errors,
         warnings=[],
     )
+
+
+PCB_ARTIFACT_NAMES = ("pcb_layout.json", "board.kicad_pcb", "pcb_assembly.step", "pcb_assembly.glb")
+
+
+def _write_pcb_artifacts(
+    result: PcbFormResult,
+    circuit: ExpandedCircuit,
+    catalog: CatalogRepository,
+    artifacts_root: Path,
+    dest_dir: Path,
+) -> dict[str, str]:
+    """Write all four pcb_form artifacts atomically as a set.
+
+    Every file is first written into a staging directory inside ``artifacts_root``; only when all
+    four succeeded are they moved into ``dest_dir`` with ``os.replace``. Existing files are moved
+    aside first and restored if any replace fails, so a failure leaves the previous set untouched.
+    The staging and backup directories are always removed. Raises on any failure.
+    """
+    artifacts_root.mkdir(parents=True, exist_ok=True)
+    stage = Path(tempfile.mkdtemp(prefix=".pcb_staging_", dir=artifacts_root))
+    try:
+        (stage / "pcb_layout.json").write_text(
+            json.dumps(result.model_dump(mode="json"), ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+        export_kicad_pcb(result, circuit, catalog, stage / "board.kicad_pcb")
+        export_pcb_3d(result, stage)
+        for name in PCB_ARTIFACT_NAMES:
+            path = stage / name
+            if not path.is_file() or path.stat().st_size == 0:
+                raise RuntimeError(f"{name} is missing or empty after export")
+
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        backup = stage / ".previous"
+        backup.mkdir()
+        moved_aside: list[str] = []
+        placed: list[str] = []
+        try:
+            for name in PCB_ARTIFACT_NAMES:
+                if (dest_dir / name).exists():
+                    os.replace(dest_dir / name, backup / name)
+                    moved_aside.append(name)
+            for name in PCB_ARTIFACT_NAMES:
+                os.replace(stage / name, dest_dir / name)
+                placed.append(name)
+        except BaseException:
+            for name in placed:
+                (dest_dir / name).unlink(missing_ok=True)
+            for name in moved_aside:
+                os.replace(backup / name, dest_dir / name)
+            raise
+    finally:
+        shutil.rmtree(stage, ignore_errors=True)
+    return {name: str(dest_dir / name) for name in PCB_ARTIFACT_NAMES}
 
 
 class YuanmengService:
@@ -461,23 +520,25 @@ class YuanmengService:
         artifact_paths: dict[str, str] = {}
         if not any(e.severity == "error" for e in result.errors):
             assert circuit is not None  # guaranteed: no UPSTREAM_STAGE_INVALID
-            artifact_dir = self.store.project_dir(valid_id) / "artifacts" / "pcb"
-            artifact_dir.mkdir(parents=True, exist_ok=True)
-            layout_path = artifact_dir / "pcb_layout.json"
-            layout_path.write_text(
-                json.dumps(result.model_dump(mode="json"), ensure_ascii=False, indent=2),
-                encoding="utf-8",
-            )
-            kicad_path = export_kicad_pcb(
-                result, circuit, self.catalog, artifact_dir / "board.kicad_pcb"
-            )
-            cad = export_pcb_3d(result, artifact_dir)
-            artifact_paths = {
-                "pcb_layout.json": str(layout_path),
-                "board.kicad_pcb": str(kicad_path),
-                "pcb_assembly.step": cad.step_path,
-                "pcb_assembly.glb": cad.glb_path,
-            }
+            artifacts_root = self.store.project_dir(valid_id) / "artifacts"
+            try:
+                artifact_paths = _write_pcb_artifacts(
+                    result, circuit, self.catalog, artifacts_root, artifacts_root / "pcb"
+                )
+            except Exception as exc:  # noqa: BLE001 - any exporter/OS failure becomes a diagnostic
+                result.errors.append(
+                    DiagnosticItem(
+                        code="EXPORT_FAILED",
+                        severity="error",
+                        field="artifact_paths",
+                        message=f"PCB artifact export failed: {type(exc).__name__}: {exc}",
+                        suggestion=(
+                            "Close any program holding files in artifacts/pcb (e.g. a STEP/GLB "
+                            "viewer), check free disk space and permissions, then re-run "
+                            "pcb_form_solve. Previously exported artifacts were left untouched."
+                        ),
+                    )
+                )
 
         digest = self.store.compute_digest(
             {"input": inp, "circuit_digest": circuit_env.input_digest}

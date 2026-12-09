@@ -196,3 +196,15 @@ def test_sharp_corner_outline(pcb_vert, circ_vert, catalog, tmp_path) -> None:
     assert text.count("(gr_line") == 4 and "(gr_arc" not in text
     refdes, pad_nets = _expected(circ_vert, pcb_vert)
     assert validate_kicad_pcb_text(text, refdes, pad_nets) == []
+
+
+def test_title_block_carries_disclaimer(board_text) -> None:
+    root = parse_sexpr(board_text)
+    tags = [c[0] for c in root if isinstance(c, list)]
+    # KiCad 8 writes title_block right after paper.
+    assert tags.index("title_block") == tags.index("paper") + 1
+    tb = _child(root, "title_block")
+    assert _child(tb, "title") is not None and str(_child(tb, "title")[1]).strip()
+    comments = {str(c[1]): str(c[2]) for c in _children(tb, "comment")}
+    assert "vendor_ref_pending_ee_review" in comments["1"]
+    assert ".kicad_sch" in comments["2"] and "back-annotation" in comments["2"]

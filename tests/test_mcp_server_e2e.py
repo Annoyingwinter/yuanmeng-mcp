@@ -717,9 +717,83 @@ def test_pcb_form_solve_invalid_input_does_not_mutate(tmp_path: Path) -> None:
     bad_layers = svc.pcb_form_solve(project_id=pid, target_layers=3)
     assert any(e["code"] == "INVALID_INPUT" for e in bad_layers["errors"])
 
+    typo = svc.pcb_form_solve(project_id=pid, edge_assignments={"usbc": "rear_right"})
+    assert typo["status"] == "failed" and typo["revision"] == 0
+    assert any(
+        e["code"] == "INVALID_INPUT" and "edge_assignments" in (e["field"] or "")
+        for e in typo["errors"]
+    )
+
     bad_pid = svc.pcb_form_solve(project_id="../escape")
     assert bad_pid["status"] == "failed"
     assert any(e["code"] == "INVALID_PROJECT_ID" for e in bad_pid["errors"])
 
     assert svc.project_status(project_id=pid) == baseline
     assert not (tmp_path / "projects" / pid / "artifacts" / "pcb").exists()
+
+
+def _artifact_snapshot(art_dir: Path) -> dict[str, bytes]:
+    return {name: (art_dir / name).read_bytes() for name in PCB_ARTIFACTS}
+
+
+def test_pcb_form_export_failure_is_export_failed_and_atomic(tmp_path: Path, monkeypatch) -> None:
+    """Exporter raise / GLB writer False -> EXPORT_FAILED failed save; old artifacts untouched."""
+    import build123d as bd
+
+    import yuanmeng_mcp.server as server_mod
+
+    svc = YuanmengService(tmp_path)
+    pid = "pcb_export_fail"
+    assert svc.kinematics_and_power_solve(project_id=pid, **DEMO_KINEMATICS)["status"] == "valid"
+    assert svc.circuit_compose(project_id=pid, block_ids=MANDATORY_BLOCKS)["status"] == "valid"
+    ok = svc.pcb_form_solve(project_id=pid)
+    assert ok["status"] == "valid" and ok["revision"] == 1, ok["errors"]
+    artifacts_root = tmp_path / "projects" / pid / "artifacts"
+    art_dir = artifacts_root / "pcb"
+    before = _artifact_snapshot(art_dir)
+    entries_before = sorted(p.name for p in artifacts_root.iterdir())
+
+    # A typo in edge_assignments never overwrites the valid stage.
+    typo = svc.pcb_form_solve(project_id=pid, edge_assignments={"usbc": "rear_right"})
+    assert any(e["code"] == "INVALID_INPUT" for e in typo["errors"])
+    st = svc.project_status(project_id=pid)["stages"]["pcb_form"]
+    assert st["status"] == "valid" and st["revision"] == 1
+
+    def boom(*args, **kwargs):
+        raise RuntimeError("simulated disk full")
+
+    real_replace = os.replace
+
+    def locked_glb_replace(src, dst):
+        # The final move onto a GLB held open by a viewer fails (Windows sharing violation).
+        if Path(dst) == art_dir / "pcb_assembly.glb" and ".previous" not in str(src):
+            raise PermissionError("simulated locked GLB")
+        return real_replace(src, dst)
+
+    swap = {"usb_c": "rear_right", "battery_conn": "rear_center"}
+    expected_revision = 1
+    for patch, fragment in (
+        (lambda: monkeypatch.setattr(server_mod, "export_pcb_3d", boom), "simulated disk full"),
+        (lambda: monkeypatch.setattr(bd, "export_gltf", lambda *a, **k: False), "glb"),
+        (lambda: monkeypatch.setattr(server_mod.os, "replace", locked_glb_replace), "locked glb"),
+    ):
+        monkeypatch.undo()
+        patch()
+        expected_revision += 1
+        res = svc.pcb_form_solve(project_id=pid, edge_assignments=swap)
+        assert res["status"] == "failed"
+        assert res["revision"] == expected_revision
+        assert res["artifact_paths"] == {}
+        assert res["kicad_pcb_disclaimer"].strip()
+        assert "vendor_ref_pending_ee_review" in res["verification_banner"]
+        err = next(e for e in res["errors"] if e["code"] == "EXPORT_FAILED")
+        assert err["severity"] == "error" and err["suggestion"]
+        assert fragment in err["message"].lower()
+        st = svc.project_status(project_id=pid)
+        assert st["stages"]["pcb_form"]["status"] == "failed"
+        assert st["stages"]["pcb_form"]["revision"] == expected_revision
+        assert any(e["code"] == "EXPORT_FAILED" for e in st["open_errors"])
+        # The previously valid artifacts are byte-identical and no staging dir is left behind.
+        assert _artifact_snapshot(art_dir) == before
+        assert sorted(p.name for p in artifacts_root.iterdir()) == entries_before
+        assert sorted(p.name for p in art_dir.iterdir()) == sorted(PCB_ARTIFACTS)

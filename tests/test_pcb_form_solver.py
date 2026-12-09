@@ -72,9 +72,10 @@ def test_edge_conflict_and_oversize_rejected(catalog, kin, circ_vert) -> None:
 
 
 def test_unknown_edge_key_and_shared_slot_rejected(catalog, kin, circ_vert) -> None:
-    unknown = solve_pcb_form(PcbFormInput(edge_assignments={"hdmi": "rear"}), kin, circ_vert, catalog)
-    assert "INVALID_INPUT" in _codes(unknown.errors)
-    assert unknown.placements == []
+    # Unknown keys (typos) are rejected by the input model, before any solve or store mutation.
+    with pytest.raises(ValidationError) as exc:
+        PcbFormInput(edge_assignments={"usbc": "rear_right"})
+    assert "usbc" in str(exc.value)
     shared = solve_pcb_form(
         PcbFormInput(edge_assignments={"power_switch": "rear"}), kin, circ_vert, catalog
     )
@@ -263,6 +264,52 @@ def test_blocked_corridor_fails_with_power_corridor_blocked(pcb_vert, circ_vert,
     # The untouched layout re-evaluates clean.
     reports0, errors0 = evaluate_power_corridors(pcb_vert, circ_vert, catalog)
     assert errors0 == [] and reports0 == pcb_vert.power_corridors
+
+
+def _bank_box(res, side: str):
+    boxes = [p.courtyard_board_mm for p in res.placements if p.local_ref.startswith(f"J_SRV_{side}")]
+    return (min(b[0] for b in boxes), min(b[1] for b in boxes),
+            max(b[2] for b in boxes), max(b[3] for b in boxes))
+
+
+def test_corridor_is_measured_inboard_of_bank_courtyard(pcb_vert, pcb_ra) -> None:
+    for res in (pcb_vert, pcb_ra):
+        for rail, side in (("+5V_SERVO_L", "L"), ("+5V_SERVO_R", "R")):
+            rep = next(r for r in res.power_corridors if r.rail_net == rail)
+            bank = _bank_box(res, side)
+            rect = rep.corridor_rect_mm
+            assert rep.passed and rep.min_width_mm >= 4.0, rep
+            # The bank courtyards bound the corridor; none of the header depth counts as corridor.
+            assert _overlap(rect, bank) <= _TOL, (rail, rect, bank)
+            # The corridor starts at the bank's inner courtyard edge.
+            inner = bank[1] if side == "L" else bank[3]
+            assert (rect[3] if side == "L" else rect[1]) == pytest.approx(inner), (rail, rect, bank)
+
+
+def test_part_one_mm_inboard_of_bank_fails_corridor(pcb_vert, circ_vert, catalog) -> None:
+    bank = _bank_box(pcb_vert, "L")
+    blocker = next(p for p in pcb_vert.placements if p.local_ref == "R_PWM_L0").model_copy()
+    x0, y0, x1, y1 = blocker.courtyard_board_mm
+    cx, top = (bank[0] + bank[2]) / 2, bank[1] - 1.0
+    blocker.courtyard_board_mm = (cx - (x1 - x0) / 2, top - (y1 - y0), cx + (x1 - x0) / 2, top)
+    moved = pcb_vert.model_copy(deep=True)
+    moved.placements = [p for p in moved.placements if p.refdes != blocker.refdes] + [blocker]
+    reports, errors = evaluate_power_corridors(moved, circ_vert, catalog)
+    left = next(r for r in reports if r.rail_net == "+5V_SERVO_L")
+    assert not left.passed and left.min_width_mm == pytest.approx(1.0)
+    assert "POWER_CORRIDOR_BLOCKED" in _codes(errors)
+
+
+def test_mounting_hole_drill_bounds_and_keepout_scaling(catalog, kin, circ_vert, pcb_vert) -> None:
+    with pytest.raises(ValidationError):
+        PcbFormInput(mounting_hole_dia_mm=4.5)
+    assert all(h.keepout_radius_mm == pytest.approx(2.8) for h in pcb_vert.mounting_holes)
+    res = solve_pcb_form(PcbFormInput(mounting_hole_dia_mm=3.2), kin, circ_vert, catalog)
+    assert _errors(res) == [], res.errors
+    assert res.mounting_holes and all(h.drill_mm == 3.2 for h in res.mounting_holes)
+    assert all(h.keepout_radius_mm == pytest.approx(3.05) for h in res.mounting_holes)
+    # Parts clear the larger keepout.
+    assert check_courtyards(res, catalog) == []
 
 
 def test_courtyard_checks_flag_overlap_out_of_board_and_hole_in_antenna(pcb_vert, catalog) -> None:

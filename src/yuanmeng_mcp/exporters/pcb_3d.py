@@ -92,9 +92,22 @@ def _build_part(bd, p, top: float, board_l: float, board_w: float):
     return shape, zmax
 
 
+def _remove(*paths: Path) -> None:
+    for path in paths:
+        path.unlink(missing_ok=True)
+
+
 def _export_files(bd, root, step_path: Path, glb_path: Path) -> None:
-    bd.export_step(root, str(step_path))
-    bd.export_gltf(root, str(glb_path), binary=True)
+    """Write STEP + GLB; raise unless both writers report success and both files are non-empty.
+
+    ``build123d.export_gltf`` returns ``False`` instead of raising when the write fails."""
+    if not bd.export_step(root, str(step_path)):
+        raise RuntimeError(f"STEP writer reported failure for {step_path.name}")
+    if not bd.export_gltf(root, str(glb_path), binary=True):
+        raise RuntimeError(f"GLB writer reported failure for {glb_path.name}")
+    for path in (step_path, glb_path):
+        if not path.is_file() or path.stat().st_size == 0:
+            raise RuntimeError(f"{path.name} is missing or empty after export")
 
 
 def export_pcb_3d(pcb: PcbFormResult, output_dir: Path) -> Pcb3DExportResult:
@@ -131,18 +144,25 @@ def export_pcb_3d(pcb: PcbFormResult, output_dir: Path) -> Pcb3DExportResult:
 
     step_path = output_dir / STEP_NAME
     glb_path = output_dir / GLB_NAME
+    # Never let a previous run's files pass for fresh output.
+    _remove(step_path, glb_path)
     try:
         _export_files(bd, root, step_path, glb_path)
-        ok = step_path.exists() and glb_path.exists()
-    except Exception:
-        ok = False
-    if not ok:
+    except Exception as direct_exc:
+        _remove(step_path, glb_path)
         # OCC writers can fail on non-ASCII paths: write to an ASCII temp dir and move.
-        with tempfile.TemporaryDirectory() as td:
-            tstep, tglb = Path(td) / STEP_NAME, Path(td) / GLB_NAME
-            _export_files(bd, root, tstep, tglb)
-            shutil.move(str(tstep), str(step_path))
-            shutil.move(str(tglb), str(glb_path))
+        try:
+            with tempfile.TemporaryDirectory() as td:
+                tstep, tglb = Path(td) / STEP_NAME, Path(td) / GLB_NAME
+                _export_files(bd, root, tstep, tglb)
+                shutil.move(str(tstep), str(step_path))
+                shutil.move(str(tglb), str(glb_path))
+        except Exception as fallback_exc:
+            _remove(step_path, glb_path)
+            raise RuntimeError(
+                f"PCB 3D (STEP/GLB) export failed: {fallback_exc} "
+                f"(direct write to {output_dir} failed first: {direct_exc})"
+            ) from fallback_exc
 
     return Pcb3DExportResult(
         step_path=str(step_path),

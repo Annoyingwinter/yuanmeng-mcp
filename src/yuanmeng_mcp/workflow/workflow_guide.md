@@ -70,6 +70,7 @@
   - 若 `pcb_form_solve` 报 `EDGE_CONFLICT`：从该诊断 `suggestion` 列出的空闲槽位（Free edge slots）中挑选一个，修改 `edge_assignments` 后重跑 `pcb_form_solve`；舵机排针组保持在 `left` / `right`。
   - 若出现上盖高度或插头禁布顾虑（例如 `mating_keepouts` 的 `+Z` 包络过高、`COURTYARD_OVERLAP` / `PCB_PACKING_FAILED` / `PCB_DENSITY_HIGH`）：把 `circuit_compose` 的 `block_params.servo_pca9685_8ch_split.header_orientation` 改为 `"right_angle"`，然后依次重跑 `circuit_compose` → `pcb_form_solve`；仍过密时可按建议改用 `target_layers=4`。
   - 若报 `BOARD_EXCEEDS_CAVITY`：减小或不传 `board_length_mm` / `board_width_mm`（默认即内腔上限）。
+  - 若报 `EXPORT_FAILED`：产物写盘失败（此前 `artifacts/pcb/` 下的产物保持不变）；请用户关闭占用这些文件的程序（如 STEP/GLB 查看器）、检查磁盘空间与权限后原样重跑 `pcb_form_solve`，不要改动设计参数。
   - 若报 `INVALID_BLOCK_PARAM` 或 MCU 引脚冲突：按错误提示修正 `block_params` 或 `signal_overrides`。
 - **超过 3 轮仍存在错误**：立即停止自动重试，向用户清晰列出剩余 `errors`、已尝试过的调整方案及需要用户拍板的权衡选项。
 

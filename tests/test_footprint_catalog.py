@@ -34,15 +34,19 @@ def test_parse_sexpr_roundtrip_and_errors() -> None:
         parse_sexpr("(a) b")
 
 
-def test_sexpr_escapes_only_backslash_and_quote() -> None:
-    # KiCad strings escape only \\ and \" ; other backslash sequences stay literal.
-    value = 'a\\nb"c'  # literal backslash + n, then a double quote
+def test_sexpr_escapes_match_kicad_lexer_and_writer() -> None:
+    # KiCad's lexer decodes \\ \" \n \r \t inside quoted strings; its writer escapes them.
+    value = 'line1\nline2\tcol "q" back\\slash\r'
     dumped = dump_sexpr(["x", QuotedStr(value)])
-    assert dumped == '(x "a\\\\nb\\"c")'
+    assert dumped == '(x "line1\\nline2\\tcol \\"q\\" back\\\\slash\\r")'
+    assert "\n" not in dumped and "\t" not in dumped and "\r" not in dumped
     assert parse_sexpr(dumped) == ["x", value]
-    # A bare backslash-n in the file is not a newline escape.
-    assert parse_sexpr('(x "p\\nq\\tr")') == ["x", "p\\nq\\tr"]
-    assert dump_sexpr(["x", QuotedStr("tab\there")]) == '(x "tab\there")'
+    # Escapes in file text decode to the control characters.
+    assert parse_sexpr('(x "p\\nq\\tr\\rs")') == ["x", "p\nq\tr\rs"]
+    # A literal backslash followed by n survives the round trip as two characters.
+    literal = "a\\nb"
+    assert dump_sexpr(["x", QuotedStr(literal)]) == '(x "a\\\\nb")'
+    assert parse_sexpr(dump_sexpr(["x", QuotedStr(literal)])) == ["x", literal]
 
 
 def test_manifest_hashes_match_vendored_files() -> None:
